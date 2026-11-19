@@ -18,6 +18,12 @@ dependencies = [
 
 [project.scripts]
 apriltag-runner = "apriltag_reader.cli:main"
+apriltag-ioc = "apriltag_reader.epics_ioc:main"
+
+[project.optional-dependencies]
+epics = [
+    "caproto",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
