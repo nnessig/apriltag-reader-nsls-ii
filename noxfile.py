@@ -20,7 +20,7 @@ def lint(session: nox.Session) -> None:
 @nox.session
 def tests(session: nox.Session) -> None:
     """Run the test suite."""
-    session.install("-r", "requirements.txt", "pytest")
+    session.install("-r", "requirements.txt", "pytest", "caproto")
     session.run("pytest", *session.posargs)
 
 
