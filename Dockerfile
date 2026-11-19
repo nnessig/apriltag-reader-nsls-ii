@@ -46,6 +46,10 @@ COPY src ${WORKSPACE}/src
 # Editable install so the bind-mounted /workspace/src is what runs
 RUN python3 -m pip install --no-deps -e ${WORKSPACE}
 
+# Optional: Caproto, so the container can run the apriltag-ioc EPICS IOC
+RUN python3 -m pip install caproto && \
+    python3 -m pip check
+
 COPY apriltag_runner.py ${WORKSPACE}/apriltag_runner.py
 COPY camera_calibration.py ${WORKSPACE}/camera_calibration.py
 COPY check_container.py ${WORKSPACE}/check_container.py

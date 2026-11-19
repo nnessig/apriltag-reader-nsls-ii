@@ -55,6 +55,7 @@ def main() -> int:
 
     optional = [
         "vmbpy",
+        "caproto",
     ]
 
     required_ok = True
