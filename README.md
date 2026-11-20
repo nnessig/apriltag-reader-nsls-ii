@@ -289,7 +289,8 @@ with a fake camera; it was not run against a real camera.
 | `STATUS` | Meaning |
 | --- | --- |
 | `DISABLED` | `ENABLE` is 0. Detection results are cleared. |
-| `READY` | `ENABLE` is 1 and no capture has run yet. |
+| `STARTING` | With `--keep-open`: `ENABLE` was set to 1 and the camera is still opening (several seconds). A trigger sent now waits for it. |
+| `READY` | `ENABLE` is 1 and no capture has run yet. With `--keep-open`, the camera is open. |
 | `ACQUIRING` | A capture is running. Result PVs are cleared. |
 | `OK` | One tag was selected, see [Which tag is selected](#which-tag-is-selected). |
 | `NO_TAG` | The frame contained no tag. |
@@ -349,6 +350,8 @@ The IOC takes exactly one family and exits at startup for an unknown one or for 
 ### Keep-open mode
 
 By default the camera is opened for each trigger, which takes about 2.5 s. With `--keep-open` the IOC keeps the camera streaming between triggers, so a trigger takes well under a second (about 0.4 s). Both figures were measured on one Allied Vision GigE camera and will differ on other setups. It still uses only a frame that arrives after the trigger, never one captured earlier.
+
+The camera is opened when `ENABLE` is set to 1, not on the first trigger: the put returns at once, `STATUS` shows `STARTING` while the camera opens and then `READY`. Enable the IOC ahead of the first read so that read is as fast as the rest. A trigger sent while it is still `STARTING` waits for the camera, and if the camera cannot be opened `STATUS` becomes `ERROR` and the next trigger tries again.
 
 The catch is that the IOC holds the camera, so other programs (including `apriltag-runner`) cannot open it until you write `0` to `ENABLE` or stop the IOC. If the camera fails or times out, the IOC lets go of it and opens it again on the next trigger. A camera that is unplugged while idle is noticed only at the next trigger.
 

@@ -178,6 +178,7 @@ class AprilTagIOC(PVGroup):
         # Pose needs the tag size and all four intrinsics, like the runner
         self.do_pose = tag_size is not None and None not in self.intrinsics
         self._busy = False
+        self._warm_up_task = None
         # Caproto expands {name} in the prefix as a macro, but site prefixes such as
         # XF:07BM-ES{AprilTag:1} contain literal braces. Double them so the prefix is used as given.
         if args and isinstance(args[0], str):
@@ -318,14 +319,35 @@ class AprilTagIOC(PVGroup):
             cy=cy,
         )
 
+    async def _warm_up(self):
+        """Open the held camera in the background, so the first trigger does not wait for it."""
+        try:
+            await asyncio.get_running_loop().run_in_executor(self._executor, self._open_held_stream)
+            status = "READY"
+        except (Exception, SystemExit):
+            # The next trigger tries again and reports the failure itself
+            logger.warning(
+                "camera %s could not be opened when enabled", self.camera_id, exc_info=True
+            )
+            status = "ERROR"
+        # Only replace STARTING: a trigger or ENABLE=0 meanwhile has already set a newer status
+        if self.status.value == "STARTING":
+            await self.status.write(status)
+
     @enable.putter
     async def enable(self, instance, value):
         if value not in (0, 1):
             raise ValueError("ENABLE must be 0 or 1")
 
         if value == 1:
-            await self.status.write("READY")
             logger.info("enabled by %s", _client_str())
+            if self.keep_open:
+                # Opening the camera takes seconds: do it in the background and return now
+                await self.status.write("STARTING")
+                if self._warm_up_task is None or self._warm_up_task.done():
+                    self._warm_up_task = asyncio.ensure_future(self._warm_up())
+            else:
+                await self.status.write("READY")
         else:
             logger.info("disabled by %s", _client_str())
             await self._clear_detection()
