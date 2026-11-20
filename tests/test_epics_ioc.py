@@ -208,6 +208,24 @@ def test_ioc_rejects_bad_family_at_construction():
         epics_ioc.AprilTagIOC(prefix="T:", camera_id="cam", families="tag36h11,tag25h9")
 
 
+def test_prefix_is_used_literally_including_braces():
+    from apriltag_reader import epics_ioc
+
+    # Caproto treats {...} in a prefix as a macro, but QAS-style prefixes contain braces
+    for prefix in ("XF:07BM-ES{AprilTag:1}", "XF:07BM-ES{{AprilTag:1}}", "{}:"):
+        ioc = epics_ioc.AprilTagIOC(prefix=prefix, camera_id="cam")
+        assert ioc.prefix == prefix
+        assert f"{prefix}TRIGGER" in ioc.pvdb
+        assert f"{prefix}STATUS" in ioc.pvdb
+
+
+def test_prefix_can_be_given_positionally():
+    from apriltag_reader import epics_ioc
+
+    ioc = epics_ioc.AprilTagIOC("XF:07BM-ES{AprilTag:1}", camera_id="cam")
+    assert "XF:07BM-ES{AprilTag:1}ID" in ioc.pvdb
+
+
 def test_parse_args_exits_on_bad_family(monkeypatch):
     from apriltag_reader import epics_ioc
 
