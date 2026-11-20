@@ -5,7 +5,7 @@ The `apriltag_reader` package (`src/apriltag_reader/`) is a flexible AprilTag de
 * **Still images**, or
 * **An Allied Vision (AVT) camera** using the **Vimba X** SDK.
 
-It supports optional preprocessing, pose estimation, debug image saving, and ROS 2 publishing (including TF frames). Run it with `python3 apriltag_runner.py ...` (a thin wrapper) or, after `pip install -e .`, with the `apriltag-runner` command; both accept the same flags. ROS 2 and Vimba X are imported only when `--ros` or `--cam-id` is used. The tool was built for real experimental use, so most features are designed to make the workflow easy, repeatable, and debuggable.
+It supports optional preprocessing, pose estimation, debug image saving, ROS 2 publishing (including TF frames), and an EPICS IOC (`apriltag-ioc`) that serves the detections as PVs. Run it with `python3 apriltag_runner.py ...` (a thin wrapper) or, after `pip install -e .`, with the `apriltag-runner` command; both accept the same flags. ROS 2 and Vimba X are imported only when `--ros` or `--cam-id` is used, and Caproto only by `apriltag-ioc`. The tool was built for real experimental use, so most features are designed to make the workflow easy, repeatable, and debuggable.
 
 ---
 
@@ -33,6 +33,7 @@ It supports optional preprocessing, pose estimation, debug image saving, and ROS
   * `<basename>_overlay.png`
   * `<basename>_edges_overlay.png`
 * Single-frame snapshot mode (for figures, calibration, etc.)
+* EPICS IOC (`apriltag-ioc`): trigger a capture from any Channel Access client and read the detected IDs, a safely selected ID, a status, and the pose as PVs. See [EPICS IOC Mode](#epics-ioc-mode).
 
 ---
 
@@ -70,6 +71,8 @@ given. The translational and rotational error of these estimates has
 not been verified against ground-truth positions, so no precision
 figure is claimed. This testing is planned, for example at LIX once
 that stage of implementation is reached.
+
+**EPICS IOC:** exercised with the Vimba X SDK on one Allied Vision GigE camera, in the container and over Channel Access. This covered tag detection, target selection, a `--keep-open` run, clean shutdown, and pose output using placeholder (uncalibrated) intrinsics. It was also exercised against the SDK's simulated cameras and against a unit-test suite with a fake camera. Not tested: runs of many hours, a camera unplugged and replugged, EPICS clients other than Caproto's tools, and pose accuracy. See [EPICS IOC Mode](#epics-ioc-mode).
 
 **Not yet implemented:** transforms into a robot coordinate frame.
 Poses are relative to the camera only, and the tool is not used for
@@ -117,6 +120,16 @@ more than one OpenCV pip package is installed. `vmbpy` is reported as optional.
 
 * Allied Vision **Vimba X SDK** installed
 * Python module: `vmbpy` (provided with Vimba X)
+
+### Optional (EPICS IOC mode)
+
+Install the package with the optional Caproto dependency. This also installs the `apriltag-ioc` command:
+
+```
+python3 -m pip install -e ".[epics]"
+```
+
+The Docker image already includes Caproto. The IOC also needs the camera-mode requirements above. See [EPICS IOC Mode](#epics-ioc-mode).
 
 ### Optional (ROS 2 mode)
 
@@ -175,6 +188,10 @@ python3 apriltag_runner.py \
 
 This will save debug images with the base name `frame_test`.
 
+### Run an EPICS IOC for an AVT Camera
+
+`apriltag-ioc` serves detections as EPICS PVs. See [EPICS IOC Mode](#epics-ioc-mode).
+
 ---
 
 ## ROS 2 Mode
@@ -198,6 +215,206 @@ This will publish:
 * `/apriltag_ids` – `Int32MultiArray` of detected tag IDs
 * `/apriltag_poses` – `PoseArray` of tag poses in the camera frame
 * TF frames – one per tag: `camera -> tag_<id>`
+
+---
+
+## EPICS IOC Mode
+
+`apriltag-ioc` runs a Channel Access IOC (built with [Caproto](https://caproto.github.io/caproto/)) that reads AprilTags from an Allied Vision camera on request and publishes the result as PVs. ROS 2 mode streams every frame. The IOC works on demand: a client writes `1` to `TRIGGER`, the IOC captures one fresh frame, and the result appears in the PVs.
+
+### Quick start
+
+```
+pip install -e ".[epics]"        # once; installs Caproto and the apriltag-ioc command
+apriltag-ioc --camera-id <camera-id> --prefix APRILTAG:
+```
+
+`<camera-id>` is the Vimba camera ID (`DEV_...`). If the ID does not exist, the error lists the available cameras. Without installing the package, `python3 -m apriltag_reader.epics_ioc` runs the same program with `PYTHONPATH=src`.
+
+The IOC starts disabled. In another terminal:
+
+```
+caproto-put APRILTAG:ENABLE 1
+caproto-put --notify --timeout 30 APRILTAG:TRIGGER 1
+caproto-get -S APRILTAG:STATUS
+caproto-get -t APRILTAG:ID
+```
+
+`--notify` makes the put wait until the capture has finished, and `--timeout` must be longer than the capture takes (about 2.5 s by default, see [Keep-open mode](#keep-open-mode)). Without `--notify`, `caproto-put` returns immediately and you read the result afterwards, for example by watching `SEQ`. `-S` prints a string PV as text. Only Caproto's command-line tools were tested. EPICS Base `caget` and `caput` (`caput -c` waits for completion) speak the same protocol but were not tried.
+
+### PVs
+
+All names start with the `--prefix` (default `APRILTAG:`). The prefix is used exactly as given, so a site prefix with braces such as `XF:07BM-ES{AprilTag:1}` works as it is. (Caproto itself treats `{...}` in a prefix as a macro; the IOC escapes the braces for you. Do not double them yourself, or the PV names will contain `{{`.) Quote a prefix with braces in the shell: `--prefix 'XF:07BM-ES{AprilTag:1}'`.
+
+| PV | Type | Access | Meaning |
+| --- | --- | --- | --- |
+| `ENABLE` | int | read/write | `1` allows captures, `0` blocks them and releases the camera. Only 0 and 1 are accepted. Starts at 0. |
+| `TRIGGER` | int | read/write | Write `1` to capture and process one frame. Other values are ignored. Always reads back 0. |
+| `TARGET` | int | read/write | Tag ID the client expects, or `-1` (default) to require exactly one visible tag. Values below -1 are rejected. |
+| `STATUS` | string | read-only | State or outcome, see [Status values](#status-values). Starts at `DISABLED`. |
+| `ID` | int | read-only | The selected tag ID, or `-1` when no single tag is selected. |
+| `IDS` | string | read-only | All unique detected IDs, sorted, comma separated (for example `3,11,19`). Read it as a long string. |
+| `COUNT` | int | read-only | Number of unique detected IDs. |
+| `SEQ` | int | read-only | Counts finished triggers. See [How a trigger works](#how-a-trigger-works). |
+| `X`, `Y`, `Z` | double | read-only | Position of the selected tag in the camera frame, meters. |
+| `QX`, `QY`, `QZ`, `QW` | double | read-only | Orientation of the selected tag as a quaternion, as in the ROS 2 poses. |
+| `ROLL`, `PITCH`, `YAW` | double | read-only | The same orientation in degrees, as the runner prints it. |
+
+`IDS` is declared 200 characters long. In testing, Caproto returned a 239-character value (60 tags) in full, but other clients were not tried. For a long list, `COUNT` and the log are the reliable record.
+
+### Reading the result from Python
+
+A program can drive the IOC with Caproto's client. `STATUS` is a long string, and Channel Access
+sends it as an array of characters, so read it as bytes. Reading it with `data_type="string"`
+returned a single character or raised an error in testing:
+
+```python
+from caproto.threading.client import Context
+
+ctx = Context()
+enable, trigger, status, tag_id = ctx.get_pvs(
+    "APRILTAG:ENABLE", "APRILTAG:TRIGGER", "APRILTAG:STATUS", "APRILTAG:ID"
+)
+enable.write(1, wait=True)
+trigger.write(1, wait=True, timeout=30)  # returns when the capture has finished
+print(bytes(status.read().data).decode())  # for example "OK"
+print(int(tag_id.read().data[0]))  # the selected tag ID, or -1
+```
+
+Check `STATUS` before using `ID`: `ID` is `-1` unless `STATUS` is `OK`. This was run against the IOC
+with a fake camera; it was not run against a real camera.
+
+### Status values
+
+| `STATUS` | Meaning |
+| --- | --- |
+| `DISABLED` | `ENABLE` is 0. Detection results are cleared. |
+| `READY` | `ENABLE` is 1 and no capture has run yet. |
+| `ACQUIRING` | A capture is running. Result PVs are cleared. |
+| `OK` | One tag was selected, see [Which tag is selected](#which-tag-is-selected). |
+| `NO_TAG` | The frame contained no tag. |
+| `MULTIPLE` | Several tags were visible and `TARGET` is -1, so none was selected. |
+| `TARGET_NOT_FOUND` | Tags were visible, but not the one in `TARGET`. |
+| `CAMERA_TIMEOUT` | No frame arrived within `--frame-timeout`. |
+| `ERROR` | The camera or detector failed. The log has the reason. |
+
+### How a trigger works
+
+1. If `ENABLE` is not 1, or a capture is already running, the trigger is ignored and logged. Nothing changes and `SEQ` does not move.
+2. `STATUS` becomes `ACQUIRING` and the result PVs are cleared (`ID` -1, `IDS` empty, `COUNT` 0, pose at its default).
+3. The IOC captures one frame that arrives after the trigger and detects tags in it. Capture and detection run in a worker thread, so other clients can still read PVs meanwhile.
+4. The result PVs and `STATUS` are updated, then `SEQ` is incremented last, whatever the outcome (including `ERROR` and `CAMERA_TIMEOUT`).
+
+A client can therefore read `SEQ`, write `TRIGGER`, and wait for `SEQ` to change. When it changes, the other PVs already hold the final result of that trigger.
+
+### Which tag is selected
+
+The IOC never picks one of several visible tags by detector order.
+
+| Tags detected | `TARGET` | `ID` | `STATUS` |
+| --- | --- | --- | --- |
+| none | any | -1 | `NO_TAG` |
+| exactly one | -1 | that tag | `OK` |
+| several | -1 | -1 | `MULTIPLE` |
+| `TARGET` among them | the tag ID | the tag ID | `OK` |
+| `TARGET` not among them | the tag ID | -1 | `TARGET_NOT_FOUND` |
+
+### Pose
+
+Pose is computed only when `--tag-size` (meters) and all four intrinsics `--fx --fy --cx --cy` (pixels) are given, as in the runner. Without them the pose PVs stay at 0 (`QW` at 1). The pose PVs are also reset to that default whenever no single tag is selected (`NO_TAG`, `MULTIPLE`, `TARGET_NOT_FOUND`, a camera error, a timeout, or `ENABLE` set to 0), so they never describe a different tag than `ID`.
+
+The detector's tag frame is flipped relative to the camera, so a tag facing the camera reads a roll near +/-180 degrees, which can jump between +180 and -180. Use the quaternion if that matters. The IOC does not apply the runner's pose filtering (`--pose-window`), because each trigger is a single frame. As for the runner, pose accuracy has not been measured against ground truth (see [Validation Status](#validation-status)).
+
+```
+apriltag-ioc --camera-id <camera-id> --tag-size 0.05 --fx 1200 --fy 1200 --cx 640 --cy 512
+```
+
+### Options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--camera-id` | required | Vimba camera ID. |
+| `--prefix` | `APRILTAG:` | PV name prefix, used as given. Braces are allowed (quote them in the shell). |
+| `--families` | `tag36h11` | Exactly one tag family: `tag16h5`, `tag25h9`, `tag36h11`, `tagCircle21h7`, `tagCircle49h12`, `tagCustom48h12`, `tagStandard41h12` or `tagStandard52h13`. |
+| `--exposure-us` | camera setting | Exposure time in microseconds. |
+| `--gain` | camera setting | Camera gain. |
+| `--frame-timeout` | `5.0` | Seconds to wait for a frame after streaming starts. |
+| `--keep-open` | off | Keep the camera streaming between triggers. |
+| `--tag-size`, `--fx`, `--fy`, `--cx`, `--cy` | none | Tag size and camera intrinsics, for pose. |
+| `--log-level` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
+| `--log-file` | none | Also log to this file. |
+
+The IOC takes exactly one family and exits at startup for an unknown one or for several. The detector only uses the last of several families, and some combinations crash it. The IOC does not use the runner's preprocessing options (CLAHE, sharpening, upscaling), and it has no `--pose-window`.
+
+### Keep-open mode
+
+By default the camera is opened for each trigger, which takes about 2.5 s. With `--keep-open` the IOC keeps the camera streaming between triggers, so a trigger takes well under a second (about 0.4 s). Both figures were measured on one Allied Vision GigE camera and will differ on other setups. It still uses only a frame that arrives after the trigger, never one captured earlier.
+
+The catch is that the IOC holds the camera, so other programs (including `apriltag-runner`) cannot open it until you write `0` to `ENABLE` or stop the IOC. If the camera fails or times out, the IOC lets go of it and opens it again on the next trigger. A camera that is unplugged while idle is noticed only at the next trigger.
+
+### Logging
+
+The IOC logs with Python's `logging` to stdout, which journald and `podman logs` capture, and optionally to a rotating file (10 MB, 5 old files kept):
+
+```
+apriltag-ioc --camera-id <camera-id> --log-level INFO --log-file /var/log/apriltag-ioc.log
+```
+
+Each line has an ISO 8601 timestamp with its UTC offset, a level and the logger name. The container's clock is UTC. Caproto's own messages (clients connecting and disconnecting) go to the same place.
+
+What gets logged:
+
+* **Startup and shutdown:** version, prefix, camera, family, `--keep-open`, whether pose is on, and a line when the IOC stops (a crash is logged with its traceback).
+* **Every trigger:** one line with the `SEQ` number, the client that wrote it, the outcome status, all detected IDs, the target, the selected ID, whether a pose was published, the camera, the mode and the time taken. A failed trigger is logged at `ERROR` with a traceback, and a camera timeout at `WARNING`.
+* **Who changed what:** every write to `ENABLE`, `TRIGGER` and `TARGET` is logged with the client's user name and host, as the client reports them. Channel Access does not authenticate this, so it identifies who to ask, not who can be trusted. Rejected writes are logged at `WARNING` with the reason.
+* **Camera events:** opened, released after a timeout or error, and closed.
+
+Messages from the camera layer itself, such as `Camera ... not found. Available: [...]`, still go to stderr without a timestamp, just before the `ERROR` line for the trigger. The log files contain user and host names, so keep them on the machine and out of the repository.
+
+### Running in the container
+
+The image includes Caproto. The Vimba X SDK must be mounted (as `docker-compose.yml` already does), and its transport layers need `GENICAM_GENTL64_PATH`. Without it, `vmbpy` fails at startup with `VmbTransportLayerError`. `docker-compose.yml` does not set it yet, so pass it on the command line (or add it to the service's `environment`):
+
+```
+docker compose run --rm -e GENICAM_GENTL64_PATH=/opt/VimbaX/cti apriltag-reader \
+    apriltag-ioc --camera-id <camera-id> --prefix APRILTAG:
+```
+
+The compose service uses host networking, so the IOC is reachable on the host's network interfaces. A log file under `/workspace/output/` (for example `--log-file /workspace/output/apriltag-ioc.log`) lands in the bind-mounted, gitignored `output/` folder. The IOC handles `SIGTERM` like Ctrl-C, so `docker stop` or a service manager stops it cleanly and releases the camera.
+
+Standard EPICS environment variables apply (Caproto reads them), for example `EPICS_CAS_INTF_ADDR_LIST` to restrict which interfaces the IOC listens on, and `EPICS_CA_ADDR_LIST` on the client side. The camera and the IOC can run on a different machine from the client: the client only needs Channel Access to reach the IOC, so set `EPICS_CA_ADDR_LIST` (and `EPICS_CA_AUTO_ADDR_LIST=NO`) on the client to the IOC's address or broadcast address. This was tested with the IOC and client on two loopback addresses of one machine, not across a real network.
+
+### Differences from ROS 2 mode
+
+| | ROS 2 (`--ros`) | EPICS (`apriltag-ioc`) |
+| --- | --- | --- |
+| Acquisition | Streams continuously, rate limited by `--ros-rate` | One frame per `TRIGGER` |
+| Tags published | All detected tags | All IDs, plus one selected tag |
+| Pose | Every tag, plus TF frames | The selected tag only, as PVs. No TF |
+| Pose filtering | `--pose-window` and related options | None |
+| Preprocessing | `--clahe`, `--sharpen`, `--upscale` | Off |
+| Tag families | `--families`, any string the detector accepts (several at once do not work reliably) | Exactly one |
+| Entry point | `apriltag-runner --ros` | `apriltag-ioc` |
+
+### Security and limitations
+
+* The IOC has **no access control**. Any client that can reach it can write `ENABLE`, `TRIGGER` and `TARGET`. Limit exposure with `EPICS_CAS_INTF_ADDR_LIST`, a firewall, or an EPICS gateway.
+* One IOC process serves one camera. For several cameras, run one IOC per camera with a different `--prefix`.
+* A trigger waits for the capture, so a camera that never delivers frames makes a trigger last `--frame-timeout` seconds.
+* Not tested: runs of many hours, a camera unplugged and replugged, EPICS clients other than Caproto's tools, and pose accuracy against ground truth.
+
+### Troubleshooting
+
+| Symptom | Likely cause and fix |
+| --- | --- |
+| `STATUS` is `ERROR` | See the log line for the trigger. Common causes are a wrong camera ID (the message above it lists the available cameras), `vmbpy` not installed, or `VmbTransportLayerError` (set `GENICAM_GENTL64_PATH`, see above). |
+| `STATUS` is `CAMERA_TIMEOUT` | No frame within `--frame-timeout`. Check the camera connection and settings, or raise the timeout. |
+| `TRIGGER` does nothing | `ENABLE` is 0, or a capture is still running. The log says which. |
+| `caproto-put` returns at once and `STATUS` is still `ACQUIRING` | The put does not wait for the capture. Add `--notify --timeout 30`, or wait for `SEQ` to change. |
+| A second program cannot open the camera | The IOC is running with `--keep-open`. Write `0` to `ENABLE` or stop the IOC. |
+| The IOC exits at startup with a family error | Use exactly one of the families listed under [Options](#options). |
+| Pose PVs stay at 0 | `--tag-size` or an intrinsic is missing, or no single tag was selected. |
+| No PVs are visible from another machine | Check `EPICS_CA_ADDR_LIST` on the client, `EPICS_CAS_INTF_ADDR_LIST` on the IOC, and any firewall between them. Channel Access uses port 5064 by default. |
 
 ---
 
