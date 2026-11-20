@@ -67,6 +67,11 @@ def setup_logging(level="INFO", log_file=None):
     return handlers
 
 
+def _escape_braces(prefix):
+    """Double ``{`` and ``}`` so Caproto's macro expansion leaves a literal prefix unchanged."""
+    return prefix.replace("{", "{{").replace("}", "}}")
+
+
 def _version():
     try:
         return importlib.metadata.version("vimba-apriltag-reader")
@@ -173,6 +178,12 @@ class AprilTagIOC(PVGroup):
         # Pose needs the tag size and all four intrinsics, like the runner
         self.do_pose = tag_size is not None and None not in self.intrinsics
         self._busy = False
+        # Caproto expands {name} in the prefix as a macro, but site prefixes such as
+        # XF:07BM-ES{AprilTag:1} contain literal braces. Double them so the prefix is used as given.
+        if args and isinstance(args[0], str):
+            args = (_escape_braces(args[0]), *args[1:])
+        elif isinstance(kwargs.get("prefix"), str):
+            kwargs["prefix"] = _escape_braces(kwargs["prefix"])
         super().__init__(*args, **kwargs)
         for name, data in (
             ("ENABLE", self.enable),
