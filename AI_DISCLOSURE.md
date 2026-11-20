@@ -78,10 +78,11 @@ AI assistance in this repository was provided by the following models:
 | Anthropic | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | Claude Code |
 
 See the metadata block at the top of this file for the same list in
-machine-readable form. Commits that include AI-assisted work may carry
-a `Co-Authored-By` trailer naming the model. Where present, those
-trailers are the record of which model contributed to a specific
-change. Not every AI-assisted change is tagged this way, so the lists
+machine-readable form. Commits that include AI-assisted work carry
+an `Assisted-by: AGENT:MODEL` trailer naming the tool and model
+(for example `Assisted-by: claude-code:claude-sonnet-5-5`). Where
+present, those trailers are the record of which model contributed to a
+specific change. Not every AI-assisted change is tagged this way, so the lists
 above describe the models used across the project as a whole.
 
 ## Purpose of use
@@ -121,4 +122,4 @@ substitute for human accountability: the contributing staff member is
 responsible for the correctness and appropriateness of every merged
 change.
 
-Routine editing assistance such as spell‑checking, rewording sentences, or adjusting formatting is not considered a meaningful contribution and does not result in a Co-Authored-By tag. Co-authorship is reserved only for substantive AI-generated changes that are intentionally incorporated into the project by a human reviewer.
+Routine editing assistance such as spell‑checking, rewording sentences, or adjusting formatting is not considered a meaningful contribution and does not get an `Assisted-by` trailer. The trailer is reserved for substantive AI-generated changes that are intentionally incorporated into the project by a human reviewer.

@@ -23,17 +23,20 @@ merge commit, `git cherry-pick`, `git revert`, history rewrites.
 ### Commit attribution
 
 When suggesting a commit message for work the agent materially
-contributed to, end it with a `Co-Authored-By` trailer naming the
-model, for example:
+contributed to, end it with an `Assisted-by` trailer naming the tool and
+the model, in the form `AGENT:MODEL`, for example:
 
 ```text
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Assisted-by: claude-code:claude-sonnet-5-5
 ```
 
-Do not guess the model. If the model is unknown, say so instead of
-omitting the trailer. Put the trailer in the final `-m` of the
-suggested command. See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the
-project's AI-use disclosure.
+Name the model that was actually used, never the harness that ran it. If
+more than one model materially contributed, add one line per model. Do not
+guess the model. If the model is unknown, say so instead of omitting the
+trailer. Put all trailer lines in the final `-m` of the suggested command,
+so they stay one block. Never add `Signed-off-by` for the user. See
+[AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the project's AI-use
+disclosure.
 
 ## Destructive operations
 
