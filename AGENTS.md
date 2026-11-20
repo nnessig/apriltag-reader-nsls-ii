@@ -3,7 +3,8 @@
 Per-repository agent instructions for the **Vimba AprilTag Reader**: a
 Python tool that detects AprilTags in still images or from an Allied
 Vision (AVT) camera via the Vimba X SDK, estimates 6-DoF poses, and can
-publish results to ROS 2. It runs in a ROS 2 Jazzy container.
+publish results to ROS 2 or serve them as EPICS PVs (`apriltag-ioc`). It
+runs in a ROS 2 Jazzy container.
 
 ## Git policy
 
@@ -51,7 +52,7 @@ Ask the user before any destructive operation, including:
 
 | Path | Purpose |
 | --- | --- |
-| `src/apriltag_reader/` | Main package: `preprocessing`, `detector`, `pose`, `rendering` (shared, no ROS/Vimba imports), `cameras/vimba.py` (Vimba X), `ros/publisher.py` (ROS 2), `cli.py` (args, `main()`, image and camera modes) |
+| `src/apriltag_reader/` | Main package: `preprocessing`, `detector`, `pose`, `rendering` (shared, no ROS/Vimba imports), `cameras/vimba.py` (Vimba X), `ros/publisher.py` (ROS 2), `epics_ioc.py` (Caproto IOC, the `apriltag-ioc` command), `cli.py` (args, `main()`, image and camera modes) |
 | `apriltag_runner.py` | Thin wrapper that runs `apriltag_reader.cli.main()`; keeps `python3 apriltag_runner.py ...` working. Also installed as the `apriltag-runner` command |
 | `camera_calibration.py` | Charuco camera calibration; writes intrinsics to YAML |
 | `check_container.py` | Prints which required and optional modules import cleanly |
@@ -59,22 +60,25 @@ Ask the user before any destructive operation, including:
 | `requirements.txt` | Python deps (`numpy`, `opencv-contrib-python`, `pupil-apriltags`) |
 | `calibration_images/`, `tag_images/`, `output/` | User data folders. Contents are gitignored; only `.gitkeep` is tracked |
 | `demo_resources/` | Demo images and a README for the demo video walkthrough |
-| `tests/` | pytest suite. `conftest.py` mocks ROS 2 modules when absent (the shared modules no longer need them) |
+| `tests/` | pytest suite. `conftest.py` mocks ROS 2 modules when absent (the shared modules no longer need them). `test_epics_ioc.py` drives the IOC with a fake camera and needs Caproto |
 | `pyproject.toml`, `.pre-commit-config.yaml`, `noxfile.py` | Project metadata, ruff and pytest settings, lint hooks, task runner |
 | `.github/` | CI workflow and Dependabot config |
 | `README.md`, `CONTRIBUTING.md`, `AI_DISCLOSURE.md` | Docs |
 
 The README documents the CLI flags. Keep it in sync with
-`parse_args()` in `src/apriltag_reader/cli.py` and the arguments in
-`camera_calibration.py`.
+`parse_args()` in `src/apriltag_reader/cli.py`, `parse_args()` in
+`src/apriltag_reader/epics_ioc.py` (its "EPICS IOC Mode" section also lists
+every PV and status value), and the arguments in `camera_calibration.py`.
 
 ## Running and verifying
 
 Tests live in `tests/` (run with `pytest`) and run with the lint checks in
 GitHub Actions (`.github/workflows/ci.yml`). `tests/conftest.py` mocks the
 ROS 2 modules when they are not installed, so the tests run without ROS.
-Tests do not cover camera mode or ROS 2 publishing, so verify those by
-running the code. Add or update tests with any change to detection,
+Tests do not cover real camera mode or ROS 2 publishing, so verify those by
+running the code. The IOC tests need Caproto (`pip install caproto`, or the
+`epics` extra) and are skipped without it, so a green run that skipped them
+proves nothing about the IOC. CI installs Caproto for this reason. Add or update tests with any change to detection,
 pose filtering, or calibration behavior.
 
 Linting and formatting use ruff, configured in `pyproject.toml`, via
@@ -137,6 +141,12 @@ it was actually run. Say what was and was not exercised.
 - The Vimba X SDK is installed on the host and mounted read-only at
   `/opt/VimbaX`. `entrypoint.sh` installs the `vmbpy` wheel from
   `/opt/VimbaX/api/python/` on startup if `vmbpy` is not importable.
+- Camera mode inside the container also needs
+  `GENICAM_GENTL64_PATH=/opt/VimbaX/cti`, or `vmbpy` fails with
+  `VmbTransportLayerError`. `docker-compose.yml` does not set it, so pass
+  `-e GENICAM_GENTL64_PATH=/opt/VimbaX/cti` (or propose adding it to the
+  service's `environment`).
+- The image also installs Caproto so `apriltag-ioc` runs in it.
 - `docker-compose.yml` uses host networking and host IPC (needed for
   ROS 2 discovery) and forwards `DISPLAY` and `/tmp/.X11-unix` for
   `--preview` windows. The image is `vimba-apriltag-reader:jazzy`
@@ -188,6 +198,41 @@ consumers depend on them:
 - `/apriltag_poses` — `geometry_msgs/PoseArray`
 - TF frames `<frame-id> -> tag_<id>` (`--frame-id`, default `camera`)
 
+### EPICS IOC interface
+
+`apriltag-ioc` (`src/apriltag_reader/epics_ioc.py`, Caproto) serves one
+camera as PVs under `--prefix` (default `APRILTAG:`). Keep these stable,
+since beamline clients depend on them: `ENABLE`, `TRIGGER`, `TARGET`,
+`STATUS`, `ID`, `IDS`, `COUNT`, `SEQ`, `X`, `Y`, `Z`, `QX`, `QY`, `QZ`, `QW`,
+`ROLL`, `PITCH`, `YAW`. The README lists types, status values and meanings.
+Rules the code and tests rely on:
+
+- A trigger captures one frame that arrives after the trigger. `SEQ` is
+  incremented last, after the other PVs, for every trigger that ran (also
+  `ERROR` and `CAMERA_TIMEOUT`), never for an ignored one.
+- The IOC never selects a tag by detector order: one tag with `TARGET=-1`
+  is `OK`, several is `MULTIPLE`, and `TARGET` picks one. Pose PVs are reset
+  whenever no single tag is selected.
+- All camera work runs on one worker thread (`ThreadPoolExecutor`,
+  `max_workers=1`), never on the event loop and never with `asyncio.to_thread`.
+  With `--keep-open` the stream is opened, read and closed on that thread.
+  `--keep-open` holds the camera, so it must be released on `ENABLE=0`,
+  after any camera error or timeout, and at exit.
+- `--families` accepts exactly one family from `KNOWN_FAMILIES`.
+  pupil-apriltags only uses the last of several families, and building
+  detectors for several families in one process corrupts the heap at random.
+  Never add a test that builds detectors for many families in one process.
+- Logging uses `logging` (`setup_logging`), not `print`. Each trigger logs
+  one line, and writes to `ENABLE`, `TRIGGER` and `TARGET` are logged with
+  the client's user and host through a wrapper on `auth_write`. Log files
+  contain user and host names, so never commit them.
+- Test with `tests/test_epics_ioc.py` (fake camera). For an end-to-end run,
+  start the IOC as a subprocess on loopback with `EPICS_CA_SERVER_PORT`,
+  `EPICS_CA_ADDR_LIST=127.0.0.1`, `EPICS_CA_AUTO_ADDR_LIST=NO` and
+  `EPICS_CAS_INTF_ADDR_LIST=127.0.0.1` set, and talk to it with
+  `caproto-put` and `caproto-get`. Say which of these, and whether a real
+  camera, was exercised.
+
 ### Detector settings
 
 `detect_tags` caches `pupil_apriltags.Detector` instances in
@@ -208,7 +253,8 @@ changes, update `.gitignore` and the README.
 - The README is both user guide and calibration guide. Update it in
   the same change as any flag, default, or workflow change.
 - Never put camera IDs, credentials, or machine-specific absolute
-  paths into code or docs beyond the existing `DEV_...` example IDs.
+  paths into code or docs beyond the existing `DEV_...` example IDs. Use
+  placeholders like `<camera-id>` in new examples.
 - `AI_DISCLOSURE.md` lists models and tools used. If the user says
   they used a new tool or model, update its front matter and tables
   rather than appending prose elsewhere.

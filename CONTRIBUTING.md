@@ -12,7 +12,7 @@ up and test your changes locally, and what to expect during review.
 
 | Path | Purpose |
 | --- | --- |
-| `src/apriltag_reader/` | AprilTag detection package: shared modules plus optional Vimba X (`cameras/`) and ROS 2 (`ros/`) support |
+| `src/apriltag_reader/` | AprilTag detection package: shared modules plus optional Vimba X (`cameras/`), ROS 2 (`ros/`) and EPICS IOC (`epics_ioc.py`, the `apriltag-ioc` command) support |
 | `apriltag_runner.py` | Wrapper that runs `apriltag_reader.cli.main()` (also installed as `apriltag-runner`) |
 | `camera_calibration.py` | Charuco-based camera calibration |
 | `check_container.py` | Sanity check for the container environment |
@@ -24,8 +24,8 @@ up and test your changes locally, and what to expect during review.
 | `demo_resources/` | Demo material, see its own `README.md` |
 
 Documentation lives in `README.md`. If you change a command-line flag,
-a default, or the calibration board parameters, update the README in
-the same pull request.
+a default, a PV name or status value of the EPICS IOC, or the calibration
+board parameters, update the README in the same pull request.
 
 ## 2. Fork and clone
 
@@ -85,7 +85,8 @@ source .venv/bin/activate       # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-Image mode and the shared modules need only `requirements.txt`. ROS 2
+Image mode and the shared modules need only `requirements.txt`. The EPICS
+IOC (`apriltag-ioc`) also needs Caproto: `pip install -e ".[epics]"`. ROS 2
 packages (`rclpy`, `std_msgs`, `geometry_msgs`, `tf2_ros`) are imported
 only with `--ros`, so use Docker unless you have ROS 2 set up locally.
 `camera_calibration.py` only needs `requirements.txt`. Camera mode also
@@ -94,22 +95,24 @@ needs `vmbpy` from Vimba X.
 ## 5. Make and test your changes
 
 Automated tests live in `tests/` and run in GitHub Actions on every pull
-request, together with the lint checks. Changes that touch the camera or
-ROS 2 publishing still need a manual check on real hardware, so say what
-you ran in the PR description.
+request, together with the lint checks. Changes that touch the camera, ROS 2
+publishing or the EPICS IOC's camera path still need a manual check on real
+hardware, so say what you ran in the PR description.
 
 ### Running the tests
 
 ```bash
-pip install -r requirements.txt pytest
+pip install -r requirements.txt pytest caproto
 pytest
 ```
 
 The tests cover the helper functions in `src/apriltag_reader/`, tag
-detection and pose on a synthetic tag, and `camera_calibration.py` on the
-demo images. The tests do not need ROS 2; `tests/conftest.py` still
-substitutes mock ROS modules when it is absent. Camera mode and ROS 2
-publishing are not covered. If you have `nox` or `uv`, `nox -s tests`
+detection and pose on a synthetic tag, `camera_calibration.py` on the
+demo images, and the EPICS IOC (`tests/test_epics_ioc.py`, driven with a
+fake camera). The tests do not need ROS 2; `tests/conftest.py` still
+substitutes mock ROS modules when it is absent. The IOC tests need Caproto
+and are skipped without it, so install it (CI does). Real camera mode and
+ROS 2 publishing are not covered. If you have `nox` or `uv`, `nox -s tests`
 and `nox -s lint` run the tests and lint checks in their own
 environments.
 
@@ -159,7 +162,8 @@ Guidelines:
 - Do not hard-code camera IDs, intrinsics, or absolute paths. Use
   command-line arguments.
 - Add new dependencies to `requirements.txt` (and the `Dockerfile` if the
-  container needs them).
+  container needs them). Optional ones, like Caproto, go in the matching
+  extra in `pyproject.toml` instead.
 - Do not commit large generated files. Calibration results and debug
   images belong in `output/` and should only be committed when they serve
   as a deliberate reference.
@@ -190,7 +194,7 @@ git push
 to the `main` branch of `NSLS2/vimba-apriltag-reader`.
 
 Please describe what you changed, why, and how you tested it
-(image mode, camera mode, ROS 2 mode, calibration). The reviewer might
+(image mode, camera mode, ROS 2 mode, EPICS IOC mode, calibration). The reviewer might
 ask for changes to improve clarity, correctness, or style. Push the new
 commits to the same branch and the PR updates automatically.
 
@@ -198,7 +202,7 @@ commits to the same branch and the PR updates automatically.
 
 Before clicking "Create pull request":
 
-- [ ] The change runs in the mode(s) it affects (image, camera, ROS 2, calibration).
+- [ ] The change runs in the mode(s) it affects (image, camera, ROS 2, EPICS IOC, calibration).
 - [ ] Optional features (camera, pose) still degrade gracefully when their dependencies are absent.
 - [ ] `README.md` is updated for any changed flags, defaults, or workflows.
 - [ ] New dependencies are added to `requirements.txt` (and the `Dockerfile` if needed).
