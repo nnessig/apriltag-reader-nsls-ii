@@ -704,3 +704,165 @@ def test_keep_open_camera_events_are_logged(monkeypatch, caplog):
     assert _records(caplog, "opened and streaming")
     assert _records(caplog, "gave no frame, releasing it")
     assert _records(caplog, "closed")
+
+
+# --- keep-open: the camera is opened when the IOC is enabled, not on the first trigger ---
+class _SlowCamera(_FakeCamera):
+    """Opening blocks until ``release`` is set, like a camera that takes seconds to start."""
+
+    def __init__(self, frames=()):
+        import threading
+
+        super().__init__(frames)
+        self.release = threading.Event()
+        self.opening = threading.Event()
+
+    def __call__(self, cam_id, exposure_us=None, gain=None):
+        self.opening.set()
+        self.release.wait(5)
+        return super().__call__(cam_id, exposure_us, gain)
+
+
+async def _wait_for(predicate, seconds=2.0):
+    import asyncio
+
+    for _ in range(int(seconds / 0.01)):
+        if predicate():
+            return True
+        await asyncio.sleep(0.01)
+    return predicate()
+
+
+async def _put_enable(ioc, value):
+    """Like a client put: run the handler, then store what it returned (the server does this)."""
+    from apriltag_reader import epics_ioc
+
+    await ioc.enable.write(await epics_ioc.AprilTagIOC.enable.pvspec.put(ioc, ioc.enable, value))
+
+
+def test_keep_open_enable_returns_at_once_and_opens_the_camera_in_the_background(monkeypatch):
+    import asyncio
+
+    from test_apriltag_runner import render_tag_yawed
+
+    img, *_ = render_tag_yawed(0)
+    camera = _SlowCamera()
+    ioc = _keep_open_ioc(monkeypatch, camera)
+    seen = {}
+
+    async def go():
+        await _put_enable(ioc, 1)  # must not wait for the open
+        seen["right_after_enable"] = (ioc.status.value, camera.opens)
+        seen["started_opening"] = await _wait_for(camera.opening.is_set)
+        camera.release.set()
+        seen["became_ready"] = await _wait_for(lambda: ioc.status.value == "READY")
+        seen["opens_before_trigger"] = camera.opens
+        await _trigger(ioc, camera, img)
+
+    asyncio.run(go())
+    assert seen["right_after_enable"] == ("STARTING", 0)
+    assert seen["started_opening"] and seen["became_ready"]
+    assert seen["opens_before_trigger"] == 1  # opened by ENABLE, before any trigger
+    assert (camera.opens, ioc.status.value) == (1, "OK")  # the trigger did not open it again
+    ioc.close()
+
+
+def test_keep_open_trigger_during_warm_up_waits_for_the_camera(monkeypatch):
+    import asyncio
+    import threading
+
+    from test_apriltag_runner import render_tag_yawed
+
+    from apriltag_reader import epics_ioc
+
+    img, *_ = render_tag_yawed(0)
+    camera = _SlowCamera()
+    ioc = _keep_open_ioc(monkeypatch, camera)
+
+    async def go():
+        await _put_enable(ioc, 1)
+        await _wait_for(camera.opening.is_set)
+        threading.Timer(0.1, camera.release.set).start()
+        # A real camera keeps streaming once open: the frame arrives after the open completes
+        threading.Timer(0.15, camera.queue.put, args=(img,)).start()
+        await epics_ioc.AprilTagIOC.trigger.pvspec.put(ioc, ioc.trigger, 1)
+
+    asyncio.run(go())
+    assert (camera.opens, ioc.status.value, ioc.seq.value) == (1, "OK", 1)
+    ioc.close()
+
+
+def test_keep_open_enable_twice_opens_once(monkeypatch):
+    import asyncio
+
+    camera = _SlowCamera()
+    camera.release.set()
+    ioc = _keep_open_ioc(monkeypatch, camera)
+
+    async def go():
+        await _put_enable(ioc, 1)
+        await _put_enable(ioc, 1)
+        await _wait_for(lambda: ioc.status.value == "READY")
+
+    asyncio.run(go())
+    assert camera.opens == 1
+    ioc.close()
+
+
+def test_keep_open_failed_warm_up_reports_error_and_the_next_trigger_retries(monkeypatch):
+    import asyncio
+
+    from test_apriltag_runner import render_tag_yawed
+
+    img, *_ = render_tag_yawed(0)
+    camera = _FakeCamera()
+    camera.fail_open = True
+    ioc = _keep_open_ioc(monkeypatch, camera)
+    seen = {}
+
+    async def go():
+        await _put_enable(ioc, 1)
+        seen["error"] = await _wait_for(lambda: ioc.status.value == "ERROR")
+        camera.fail_open = False  # camera plugged back in
+        await _trigger(ioc, camera, img)
+
+    asyncio.run(go())
+    assert seen["error"]
+    assert (camera.opens, ioc.status.value) == (1, "OK")
+    ioc.close()
+
+
+def test_keep_open_disable_during_warm_up_leaves_the_camera_closed(monkeypatch):
+    import asyncio
+    import threading
+
+    camera = _SlowCamera()
+    ioc = _keep_open_ioc(monkeypatch, camera)
+
+    async def go():
+        await _put_enable(ioc, 1)
+        await _wait_for(camera.opening.is_set)
+        threading.Timer(0.1, camera.release.set).start()
+        await _put_enable(ioc, 0)  # waits behind the open, then closes it
+
+    asyncio.run(go())
+    assert (camera.opens, camera.closes) == (1, 1)
+    assert ioc.status.value == "DISABLED"  # the finished warm-up did not claim READY
+    ioc.close()
+
+
+def test_default_mode_enable_does_not_open_the_camera(monkeypatch):
+    import asyncio
+
+    from apriltag_reader import epics_ioc
+
+    camera = _FakeCamera()
+    monkeypatch.setattr(epics_ioc, "open_stream", camera)
+    ioc = epics_ioc.AprilTagIOC(prefix="T:", camera_id="cam", frame_timeout=0.05)
+
+    async def go():
+        await _put_enable(ioc, 1)
+
+    asyncio.run(go())
+    assert (camera.opens, ioc.status.value) == (0, "READY")
+    ioc.close()
