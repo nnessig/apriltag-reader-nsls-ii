@@ -1,8 +1,9 @@
-"""Command-line entry point: image mode, camera mode, and optional ROS 2 output.
+"""Command-line entry point: image mode and live camera mode.
 
 AprilTag detection tool for either:
 - A still image, or
-- A live Allied Vision (AVT) camera using the Vimba X SDK
+- A video file or camera index, read with OpenCV (``--device``), or
+- A live Allied Vision (AVT) camera using the Vimba X SDK (``--cam-id``)
 
 It can detect AprilTags, apply optional preprocessing, estimate 6-DoF pose when
 camera intrinsics and tag size are given, save debug images, and publish IDs,
@@ -12,6 +13,7 @@ ROS 2 and Vimba X are optional and are only imported when requested.
 """
 
 import argparse
+import logging
 import os
 import queue
 import sys
@@ -21,18 +23,38 @@ import cv2
 import numpy as np
 
 from .detector import detect_tags
+from .families import validate_family
+from .logging_config import setup_logging
 from .pose import pose_strings, scale_intrinsics
 from .preprocessing import canny_edges, preprocess
 from .rendering import draw_detections, draw_edges_overlay, write_debug_images
 
+logger = logging.getLogger(__name__)
 
-def run_camera(cam_id, args, ros=None):
-    # Imported here so image mode never needs the camera backend
-    from .cameras.vimba import open_stream
+
+def run_camera(args, ros=None):
+    """Detect tags in a video file or camera, until it ends or you press Ctrl+C.
+
+    Prints one line per reported frame, and writes debug images only with ``save_debug``.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed runner arguments, see `parse_args`. It reads the source (``device`` or ``cam_id``),
+        the detector, preprocessing and pose options, and ``out``, ``single``, ``preview`` and
+        ``save_debug``. ``print_every``, ``min_streak`` and ``only_on_change`` are read if present,
+        but the runner has no flags for them, so their defaults apply.
+    ros : RosPublisher, optional
+        Publishes IDs and poses when given.
+    """
+    # Imported here so image mode never needs the camera backends
+    from .cameras import open_source
 
     try:
-        with open_stream(cam_id, args.exposure_us, args.gain) as q:
-            print("[INFO] Press Ctrl+C to stop.]")
+        with open_source(
+            device=args.device, cam_id=args.cam_id, exposure_us=args.exposure_us, gain=args.gain
+        ) as q:
+            logger.info("Press Ctrl+C to stop.")
             frame_idx = 0
             last_ros_pub_time = 0.0
             last_ids = None
@@ -45,8 +67,13 @@ def run_camera(cam_id, args, ros=None):
                     try:
                         img = q.get(timeout=2.0)
                     except queue.Empty:
-                        print("[WARN] No frame received within timeout.")
+                        logger.warning("No frame received within timeout.")
                         continue
+
+                    # A video file or closed device signals the end of the stream with None
+                    if img is None:
+                        logger.info("End of stream.")
+                        break
 
                     # Flatten single-channel 3D arrays into 2D if needed
                     if img.ndim == 3 and img.shape[2] == 1:
@@ -188,14 +215,31 @@ def run_camera(cam_id, args, ros=None):
                         pass
 
     except KeyboardInterrupt:
-        print("\n[INFO] Stopping stream.")
+        logger.info("Stopping stream.")
 
 
 def run_image(image_path, args):
+    """Detect tags in one image file and report them.
+
+    Logs the number of detections and prints one pose line per tag when pose is on.
+
+    Parameters
+    ----------
+    image_path : str
+        The image file to read.
+    args : argparse.Namespace
+        Parsed runner arguments, see `parse_args`. It reads the detector, preprocessing and pose
+        options, ``out`` (the debug image path prefix) and ``save_debug``.
+
+    Raises
+    ------
+    SystemExit
+        With status 1 if the image cannot be read.
+    """
     # Load a single image from disk
     img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
     if img is None:
-        print(f"ERROR: Cannot open image: {image_path}", file=sys.stderr)
+        logger.error("Cannot open image: %s", image_path)
         sys.exit(1)
 
     # Preprocess the image
@@ -237,11 +281,13 @@ def run_image(image_path, args):
     # Save debug images if requested
     if getattr(args, "save_debug", False):
         written = write_debug_images(base, gray, edges, overlay, edges_overlay)
-        print(
-            f"[INFO] Image detections={len(detections)} -> {', '.join(os.path.basename(w) for w in written)}"
+        logger.info(
+            "Image detections=%d -> %s",
+            len(detections),
+            ", ".join(os.path.basename(w) for w in written),
         )
     else:
-        print(f"[INFO] Image detections={len(detections)} (no debug images written)")
+        logger.info("Image detections=%d (no debug images written)", len(detections))
 
     # Print pose summaries if pose estimation was enabled
     if do_pose:
@@ -250,13 +296,21 @@ def run_image(image_path, args):
 
 
 def parse_args():
+    """Parse the ``apriltag-runner`` command line and check ``--families``."""
     # Set up command line arguments
-    p = argparse.ArgumentParser(description="AprilTag detector for image or Vimba X camera")
+    p = argparse.ArgumentParser(
+        description="AprilTag detector for images, OpenCV video sources, or Vimba X cameras"
+    )
 
     # User must choose exactly one input source: image or live camera
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument(
         "--image", type=str, help="Path to input image (e.g., ~/Downloads/test_tag.png)"
+    )
+    src.add_argument(
+        "--device",
+        type=str,
+        help="OpenCV video source: video file or camera index (e.g., clip.mp4)",
     )
     src.add_argument("--cam-id", type=str, help="Vimba camera ID (e.g., DEV_000F315BCAB1)")
 
@@ -265,7 +319,7 @@ def parse_args():
         "--families",
         type=str,
         default="tag36h11",
-        help="Tag families (comma-separated if multiple)",
+        help="Tag family, one per run (default tag36h11)",
     )
     p.add_argument("--decimate", type=float, default=1.0, help="quad_decimate")
     p.add_argument("--sigma", type=float, default=0.0, help="quad_sigma")
@@ -288,7 +342,10 @@ def parse_args():
 
     # Pose estimation inputs
     p.add_argument(
-        "--tag-size", type=float, default=None, help="Tag size in meters (needed for pose)"
+        "--tag-size",
+        type=float,
+        default=None,
+        help="Tag size in meters, e.g. 0.05 for a 50 mm tag (needed for pose)",
     )
     p.add_argument("--fx", type=float, default=None, help="Camera fx (pixels)")
     p.add_argument("--fy", type=float, default=None, help="Camera fy (pixels)")
@@ -313,6 +370,17 @@ def parse_args():
     p.add_argument(
         "--save-debug", action="store_true", help="Write debug PNG images (gray/overlay/edges)"
     )
+    p.add_argument(
+        "--log-level",
+        default="INFO",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        help="Logging level (default INFO)",
+    )
+    p.add_argument(
+        "--log-file",
+        default=None,
+        help="Also write logs to this file (rotated at 10 MB, 5 old files kept)",
+    )
 
     # ROS output options
     p.add_argument("--ros", action="store_true", help="Publish detected tags to ROS 2")
@@ -335,12 +403,19 @@ def parse_args():
         help="Pose averaging mode: mean, median, or last",
     )
 
-    return p.parse_args()
+    args = p.parse_args()
+    try:
+        args.families = validate_family(args.families)
+    except ValueError as exc:
+        p.error(str(exc))
+    return args
 
 
 def main():
+    """Entry point of ``apriltag-runner``: run image mode or camera mode."""
     # Parse user arguments
     args = parse_args()
+    setup_logging(args.log_level, args.log_file)
 
     # If the source is a still image, process it and exit
     if args.image:
@@ -352,18 +427,18 @@ def main():
         try:
             from .ros.publisher import RosPublisher
         except ImportError as e:
-            print(f"ERROR: ROS 2 Python packages not available: {e}", file=sys.stderr)
+            logger.error("ROS 2 Python packages not available: %s", e)
             sys.exit(1)
 
         ros = RosPublisher()
         try:
-            run_camera(args.cam_id, args, ros=ros)
+            run_camera(args, ros=ros)
         finally:
             ros.shutdown()
 
     # Otherwise just run the live camera pipeline without ROS
     else:
-        run_camera(args.cam_id, args)
+        run_camera(args)
 
 
 if __name__ == "__main__":

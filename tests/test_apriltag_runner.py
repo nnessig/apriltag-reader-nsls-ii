@@ -359,12 +359,12 @@ def test_pose_translation_matches_rendered_geometry():
 
 
 # A missing or unreadable image must exit with a message, not an AssertionError
-def test_run_image_missing_file_exits_with_error(tmp_path, capsys):
+def test_run_image_missing_file_exits_with_error(tmp_path, caplog):
     args = SimpleNamespace(clahe=False, sharpen=False, upscale=1.0)
     with pytest.raises(SystemExit) as exc:
         cli.run_image(str(tmp_path / "does_not_exist.png"), args)
     assert exc.value.code == 1
-    assert "Cannot open image" in capsys.readouterr().err
+    assert "Cannot open image" in caplog.text
 
 
 # Upscaling resizes the image, so pose must still come out in the original camera geometry
