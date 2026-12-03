@@ -1,8 +1,11 @@
 """Allied Vision (Vimba X) camera streaming. ``vmbpy`` is optional."""
 
+import logging
 import queue
 import sys
 from contextlib import contextmanager
+
+logger = logging.getLogger(__name__)
 
 # Try importing Vimba X support for Allied Vision camera streaming
 _vimba_available = False
@@ -16,14 +19,32 @@ except Exception:
 
 @contextmanager
 def open_stream(cam_id, exposure_us=None, gain=None):
-    """Open the camera ``cam_id`` and start streaming.
+    """Open a Vimba X camera and start streaming.
 
-    Yields a small queue holding the newest complete frames as numpy arrays.
-    Streaming is stopped and the camera closed when the context exits.
+    Use as a context manager. Streaming stops and the camera closes when the block ends.
+
+    Parameters
+    ----------
+    cam_id : str
+        ID of the camera, for example ``DEV_...``.
+    exposure_us : float, optional
+        Exposure time in microseconds.
+    gain : float, optional
+        Camera gain.
+
+    Yields
+    ------
+    queue.Queue
+        Numpy frames, holding only the newest complete ones. ``None`` is never queued.
+
+    Notes
+    -----
+    If ``vmbpy`` is missing or the camera is not found, an error is logged and the program exits
+    with status 1.
     """
     # Camera mode requires Vimba X support
     if not _vimba_available:
-        print("ERROR: vmbpy (Vimba X) not available.", file=sys.stderr)
+        logger.error("vmbpy (Vimba X) not available.")
         sys.exit(1)
 
     # Small queue to hold the latest frames from the camera callback
@@ -55,10 +76,7 @@ def open_stream(cam_id, exposure_us=None, gain=None):
         cam = next((c for c in cams if c.get_id() == cam_id), None)
 
         if cam is None:
-            print(
-                f"ERROR: Camera {cam_id} not found. Available: {[c.get_id() for c in cams]}",
-                file=sys.stderr,
-            )
+            logger.error("Camera %s not found. Available: %s", cam_id, [c.get_id() for c in cams])
             sys.exit(1)
 
         with cam:
