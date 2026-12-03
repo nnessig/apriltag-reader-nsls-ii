@@ -4,6 +4,23 @@ import cv2
 
 
 def draw_detections(gray, detections, color=(0, 255, 0)):
+    """Mark each detected tag on a copy of the image.
+
+    Parameters
+    ----------
+    gray : numpy.ndarray, shape (H, W)
+        The 8-bit gray image the tags were detected on. It is not changed.
+    detections : iterable
+        Detections from `detect_tags`. Each needs ``corners`` (4 by 2, pixels), ``center`` (2,
+        pixels) and ``tag_id``.
+    color : tuple of int, default (0, 255, 0)
+        Outline color as (blue, green, red).
+
+    Returns
+    -------
+    numpy.ndarray, shape (H, W, 3)
+        BGR image with each tag outlined, a red dot at its center and its ID written next to it.
+    """
     # Draw tag outlines, centers, and IDs on a grayscale image
     out = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
@@ -34,6 +51,20 @@ def draw_detections(gray, detections, color=(0, 255, 0)):
 
 
 def draw_edges_overlay(gray, edges):
+    """Draw the edge pixels in yellow on a copy of the image.
+
+    Parameters
+    ----------
+    gray : numpy.ndarray, shape (H, W)
+        8-bit gray image. It is not changed.
+    edges : numpy.ndarray, shape (H, W)
+        Edge map from `canny_edges`. Every pixel where it is non-zero is colored.
+
+    Returns
+    -------
+    numpy.ndarray, shape (H, W, 3)
+        BGR image with the edges in yellow, (0, 255, 255).
+    """
     # Overlay detected edges on top of the grayscale image
     out = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     out[edges > 0] = (0, 255, 255)
@@ -41,6 +72,32 @@ def draw_edges_overlay(gray, edges):
 
 
 def write_debug_images(base, gray, edges, overlay, edges_overlay):
+    """Save the debug pictures as PNG files.
+
+    Parameters
+    ----------
+    base : str
+        Path prefix of the files, so ``out/tag`` gives ``out/tag_gray.png`` and so on.
+    gray : numpy.ndarray
+        The preprocessed gray image.
+    edges : numpy.ndarray
+        Not used.
+    overlay : numpy.ndarray
+        Color image from `draw_detections`.
+    edges_overlay : numpy.ndarray
+        Color image from `draw_edges_overlay`.
+
+    Returns
+    -------
+    list of str
+        ``[<base>_gray.png, <base>_overlay.png, <base>_edges_overlay.png]``.
+
+    Notes
+    -----
+    Files with the same name are overwritten. The folder must already exist: if it does not,
+    nothing is written and the paths are still returned, because the result of each write is not
+    checked.
+    """
     # Save the grayscale image, detection overlay, and edge overlay
     cv2.imwrite(f"{base}_gray.png", gray)
     cv2.imwrite(f"{base}_overlay.png", overlay)
