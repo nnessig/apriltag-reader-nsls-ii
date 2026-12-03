@@ -77,7 +77,7 @@ def _version():
         The version, or ``"unknown"`` if the package is not installed.
     """
     try:
-        return importlib.metadata.version("vimba-apriltag-reader")
+        return importlib.metadata.version("apriltag-reader")
     except importlib.metadata.PackageNotFoundError:
         return "unknown"
 

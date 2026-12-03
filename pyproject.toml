@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "vimba-apriltag-reader"
+name = "apriltag-reader"
 version = "0.1.0"
-description = "AprilTag detection, pose estimation, and camera calibration for Allied Vision (Vimba X) cameras, with ROS 2 publishing."
+description = "AprilTag detection, pose estimation, and camera calibration using OpenCV, with optional Vimba X camera support."
 readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE", "LICENSE_README"]
@@ -18,8 +18,8 @@ dependencies = [
 
 [project.scripts]
 apriltag-runner = "apriltag_reader.cli:main"
-apriltag-ioc = "apriltag_reader.epics_ioc:main"
 apriltag-calibrate = "apriltag_reader.calibration:main"
+apriltag-ioc = "apriltag_reader.epics_ioc:main"
 
 [project.optional-dependencies]
 epics = [
