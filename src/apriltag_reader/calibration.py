@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
+"""Charuco-based camera calibration, the ``apriltag-calibrate`` command.
 
-# camera_calibration.py
-#
-# Charuco-based camera calibration tool for AprilTag workflows.
-#
-# This script:
-# - Loads calibration images from the script directory
-# - Detects ArUco markers and interpolates Charuco corners
-# - Computes camera intrinsics (fx, fy, cx, cy) and distortion coefficients
-# - Saves results to a YAML file for reuse
-#
-# Intended for use with apriltag_runner.py for accurate 6-DoF pose estimation.
+It loads the calibration images from the folder given by ``--images-dir``, detects ArUco
+markers and interpolates Charuco corners, computes the camera intrinsics (``fx``, ``fy``,
+``cx``, ``cy``) and the distortion coefficients, and saves them to a YAML file. The intrinsics
+are meant for ``apriltag-runner``, for accurate 6-DoF pose estimation.
+"""
 
 import argparse
 import glob
+import logging
 import os
 import sys
 
 import cv2
 import numpy as np
+
+from apriltag_reader.logging_config import setup_logging
+
+# Named explicitly: __name__ is "__main__" when run with -m, outside the configured hierarchy
+logger = logging.getLogger("apriltag_reader.calibration")
 
 # A frame is rejected as degenerate when its detected Charuco corners are (nearly) on one line.
 # The ratio of the smaller to the larger singular value of the centered corner coordinates is
@@ -30,7 +31,23 @@ MIN_PERP_SPREAD_PX = 1.0
 
 
 def charuco_geometry_problem(charuco_corners):
-    """Return a reason string if the corners cannot constrain a calibration, otherwise None."""
+    """Say why a set of Charuco corners cannot be used for calibration.
+
+    A frame is rejected when its corners lie (nearly) on one line. The test is scale-free: the
+    ratio of the smaller to the larger singular value of the centered corner coordinates must be at
+    least ``MIN_SV_RATIO``, and the spread perpendicular to the main direction at least
+    ``MIN_PERP_SPREAD_PX`` pixels (RMS).
+
+    Parameters
+    ----------
+    charuco_corners : array_like
+        Detected Charuco corners, in pixels. Any shape that reshapes to (N, 2).
+
+    Returns
+    -------
+    str or None
+        A reason, or None if the corners are usable.
+    """
     pts = np.asarray(charuco_corners, dtype=np.float64).reshape(-1, 2)
     if len(pts) < 3:
         return "fewer than 3 corners"
@@ -51,6 +68,18 @@ def charuco_geometry_problem(charuco_corners):
 
 def main():
     # Set up command line arguments
+    """Entry point of ``apriltag-calibrate``: calibrate a camera from Charuco board images.
+
+    Reads the images in ``--images-dir``, skips frames that cannot be used, computes the camera
+    matrix and distortion coefficients, prints the ``--fx --fy --cx --cy`` values for
+    ``apriltag-runner`` and saves the result to ``--out``.
+
+    Raises
+    ------
+    SystemExit
+        With status 1 if there are no images, 2 if fewer than 10 usable frames remain, or 3 if
+        OpenCV fails to calibrate.
+    """
     ap = argparse.ArgumentParser()
 
     # Folder containing calibration images
@@ -79,18 +108,68 @@ def main():
         help="Folder to save detection overlays of rejected frames (created if missing)",
     )
 
-    args = ap.parse_args()
+    # Board settings. The defaults match the board in the README (made with calib.io). Pass these
+    # if your printed board is different. They must match the printed board exactly.
+    ap.add_argument(
+        "--squares-x",
+        type=int,
+        default=5,
+        help="Squares ACROSS the board (columns), counted with the markers upright (default 5)",
+    )
+    ap.add_argument(
+        "--squares-y",
+        type=int,
+        default=3,
+        help="Squares DOWN the board (rows), counted with the markers upright (default 3)",
+    )
+    ap.add_argument(
+        "--square-length-mm",
+        type=float,
+        default=5.0,
+        help="Side of one printed square in millimeters (default 5)",
+    )
+    ap.add_argument(
+        "--marker-length-mm",
+        type=float,
+        default=3.5,
+        help="Side of one marker inside a white square in millimeters (default 3.5)",
+    )
+    ap.add_argument(
+        "--dictionary",
+        default="DICT_4X4_50",
+        help="ArUco dictionary of the markers, an OpenCV DICT_ name (default DICT_4X4_50)",
+    )
 
-    # Board settings (change here if needed for a different setup, original printout generated from calib.io):
-    # 5 squares across, 3 squares down
-    # Checker square size = 5 mm
-    # Marker size = 3.5 mm
-    # Using the 4x4 ArUco dictionary with 50 possible markers
-    squares_x = 5
-    squares_y = 3
-    square_length_m = 0.005  # 5 mm
-    marker_length_m = 0.0035  # 3.5 mm
-    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    ap.add_argument(
+        "--log-level",
+        default="INFO",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        help="Logging level (default INFO)",
+    )
+    ap.add_argument(
+        "--log-file",
+        default=None,
+        help="Also write logs to this file (rotated at 10 MB, 5 old files kept)",
+    )
+    args = ap.parse_args()
+    setup_logging(args.log_level, args.log_file)
+
+    # Check the board settings before doing any work
+    if args.squares_x < 2 or args.squares_y < 2:
+        ap.error("--squares-x and --squares-y must each be at least 2")
+    if args.square_length_mm <= 0 or args.marker_length_mm <= 0:
+        ap.error("--square-length-mm and --marker-length-mm must be positive")
+    if args.marker_length_mm >= args.square_length_mm:
+        ap.error("--marker-length-mm must be smaller than --square-length-mm")
+    dict_id = getattr(cv2.aruco, args.dictionary, None)
+    if not args.dictionary.startswith("DICT_") or not isinstance(dict_id, int):
+        ap.error(f"unknown --dictionary {args.dictionary}, use an OpenCV name such as DICT_4X4_50")
+
+    squares_x = args.squares_x
+    squares_y = args.squares_y
+    square_length_m = args.square_length_mm / 1000.0
+    marker_length_m = args.marker_length_mm / 1000.0
+    dictionary = cv2.aruco.getPredefinedDictionary(dict_id)
 
     # Create the Charuco board object from those settings
     board = cv2.aruco.CharucoBoard(
@@ -107,7 +186,7 @@ def main():
 
     # Stop immediately if no images were found
     if not img_paths:
-        print(f"ERROR: No images found in folder: {images_dir}", file=sys.stderr)
+        logger.error("No images found in folder: %s", images_dir)
         sys.exit(1)
 
     # These lists will store all valid detected Charuco corners and ids across every accepted image
@@ -128,7 +207,7 @@ def main():
 
     def reject(path, category, detail):
         name = os.path.basename(path)
-        print(f"[WARN] Skipping {name}: {detail}")
+        logger.warning("Skipping %s: %s", name, detail)
         rejected_frames.append((name, category))
 
     # Save an overlay of a rejected frame to --debug-dir (red = Charuco corners that were found)
@@ -143,9 +222,9 @@ def main():
             cv2.aruco.drawDetectedCornersCharuco(vis, charuco_corners, charuco_ids, (0, 0, 255))
         out_path = os.path.join(args.debug_dir, os.path.basename(path) + ".png")
         if cv2.imwrite(out_path, vis):
-            print(f"       Debug overlay saved: {out_path}")
+            logger.info("Debug overlay saved: %s", out_path)
         else:
-            print(f"[WARN] Could not write debug overlay: {out_path}")
+            logger.warning("Could not write debug overlay: %s", out_path)
 
     # Check whether this OpenCV build uses the newer ArucoDetector API
     use_new_api = hasattr(cv2.aruco, "ArucoDetector")
@@ -312,12 +391,12 @@ def main():
     # Require at least some reasonable number of good frames
     # 10 is bare minimum here, but 25-40 is preferred
     if kept < 10:
-        print(f"ERROR: Only kept {kept} good frames. Need ~10+ (prefer 25-40).", file=sys.stderr)
-        print(
-            f"  {len(rejected_frames)} of {len(img_paths)} images were rejected (see [WARN] lines "
-            "above). Capture more sharp, well-lit views of the full board at varied tilts and "
-            "positions.",
-            file=sys.stderr,
+        logger.error("Only kept %d good frames. Need ~10+ (prefer 25-40).", kept)
+        logger.error(
+            "%d of %d images were rejected (see WARNING lines above). Capture more sharp, "
+            "well-lit views of the full board at varied tilts and positions.",
+            len(rejected_frames),
+            len(img_paths),
         )
         sys.exit(2)
 
@@ -359,16 +438,20 @@ def main():
     except cv2.error as e:
         # Only OpenCV calibration failures are handled here; anything else propagates
         counts = [len(c) for c in all_charuco_corners]
-        print(f"ERROR: OpenCV calibration failed: {e}", file=sys.stderr)
-        print(
-            f"  Frames used: {kept}, image size: {image_size[0]}x{image_size[1]}, "
-            f"Charuco corners per frame: min {min(counts)}, max {max(counts)}, "
-            f"mean {sum(counts) / len(counts):.1f}",
-            file=sys.stderr,
+        logger.error("OpenCV calibration failed: %s", e)
+        logger.error(
+            "Frames used: %d, image size: %dx%d, Charuco corners per frame: "
+            "min %d, max %d, mean %.1f",
+            kept,
+            image_size[0],
+            image_size[1],
+            min(counts),
+            max(counts),
+            sum(counts) / len(counts),
         )
 
         # Diagnostic only: retry with each frame left out to point at a likely culprit
-        print("  Retrying with each frame left out (nothing is deleted):", file=sys.stderr)
+        logger.error("Retrying with each frame left out (nothing is deleted):")
         fixes = []
         for i, name in enumerate(accepted_names):
             try:
@@ -380,16 +463,14 @@ def main():
                 continue
             fixes.append(name)
         if fixes:
-            print(
-                "  Calibration succeeds when any one of these is left out: " + ", ".join(fixes),
-                file=sys.stderr,
+            logger.error(
+                "Calibration succeeds when any one of these is left out: %s", ", ".join(fixes)
             )
         else:
-            print("  No single frame removal fixes it; several frames may be bad.", file=sys.stderr)
-        print(
-            "  Re-run with --show or --debug-dir to inspect detections, then remove or retake "
-            "the offending images.",
-            file=sys.stderr,
+            logger.error("No single frame removal fixes it; several frames may be bad.")
+        logger.error(
+            "Re-run with --show or --debug-dir to inspect detections, then remove or retake "
+            "the offending images."
         )
         sys.exit(3)
 

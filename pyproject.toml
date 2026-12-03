@@ -19,6 +19,7 @@ dependencies = [
 [project.scripts]
 apriltag-runner = "apriltag_reader.cli:main"
 apriltag-ioc = "apriltag_reader.epics_ioc:main"
+apriltag-calibrate = "apriltag_reader.calibration:main"
 
 [project.optional-dependencies]
 epics = [

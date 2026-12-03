@@ -51,7 +51,6 @@ RUN python3 -m pip install caproto && \
     python3 -m pip check
 
 COPY apriltag_runner.py ${WORKSPACE}/apriltag_runner.py
-COPY camera_calibration.py ${WORKSPACE}/camera_calibration.py
 COPY check_container.py ${WORKSPACE}/check_container.py
 COPY entrypoint.sh ${WORKSPACE}/entrypoint.sh
 

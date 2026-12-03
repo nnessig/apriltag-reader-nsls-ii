@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 import sys
@@ -8,14 +9,17 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "camera_calibration.py"
+MODULE = "apriltag_reader.calibration"
+# The package is imported from src/, as pytest does through pythonpath
+ENV = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
 DEMO_IMAGES = ROOT / "demo_resources" / "demo_calibration_images"
 
 
 # Standardizes how the script is run in all downstream tests and that non-zero exit codes don't crash pytest
 def run_calibration(images_dir, out):
     return subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "--images-dir", str(images_dir), "--out", str(out)],
+        [sys.executable, "-m", MODULE, "--images-dir", str(images_dir), "--out", str(out)],
+        env=ENV,
         capture_output=True,
         text=True,
         timeout=300,
@@ -88,8 +92,8 @@ def test_min_markers_threshold_rejects_frames(tmp_path):
     result = subprocess.run(
         [
             sys.executable,
-            "-I",
-            str(SCRIPT),
+            "-m",
+            MODULE,
             "--images-dir",
             str(tmp_path),
             "--out",
@@ -97,6 +101,7 @@ def test_min_markers_threshold_rejects_frames(tmp_path):
             "--min-markers",
             "50",  # impossible threshold
         ],
+        env=ENV,
         capture_output=True,
         text=True,
         timeout=60,
@@ -111,7 +116,8 @@ def test_min_markers_threshold_rejects_frames(tmp_path):
 @pytest.mark.parametrize("flag", ["--images-dir", "--out", "--show", "--min-markers"])
 def test_help_lists_documented_flags(flag):
     result = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "--help"],
+        [sys.executable, "-m", MODULE, "--help"],
+        env=ENV,
         capture_output=True,
         text=True,
         timeout=60,
@@ -194,11 +200,8 @@ def grid_corners(step=80.0, origin=(400.0, 400.0)):
 
 # Imported lazily so the module's cv2 import stays out of collection errors
 def geometry_problem(corners):
-    sys.path.insert(0, str(ROOT))
-    try:
-        from camera_calibration import charuco_geometry_problem
-    finally:
-        sys.path.remove(str(ROOT))
+    from apriltag_reader.calibration import charuco_geometry_problem
+
     return charuco_geometry_problem(corners)
 
 
@@ -253,7 +256,7 @@ def test_dataset_with_invalid_frame_is_skipped(tmp_path):
     result = run_calibration(images, out)
 
     assert result.returncode == 0, result.stderr
-    assert "Skipping bad_partial.png" in result.stdout
+    assert "Skipping bad_partial.png" in result.stderr
     assert "Rejected frames: 1" in result.stdout
     assert "Accepted frames: 16" in result.stdout
     assert "Images processed: 17" in result.stdout
@@ -285,7 +288,7 @@ def test_image_size_mismatch_is_skipped(tmp_path):
     result = run_calibration(images, tmp_path / "calib.yaml")
 
     assert result.returncode == 0, result.stderr
-    assert "Skipping zz_small.png: image is 640x480, expected 1280x960" in result.stdout
+    assert "Skipping zz_small.png: image is 640x480, expected 1280x960" in result.stderr
     assert "1 x image size mismatch" in result.stdout
 
 
@@ -314,8 +317,8 @@ def test_debug_dir_saves_rejected_overlays(tmp_path):
     result = subprocess.run(
         [
             sys.executable,
-            "-I",
-            str(SCRIPT),
+            "-m",
+            MODULE,
             "--images-dir",
             str(images),
             "--out",
@@ -323,6 +326,7 @@ def test_debug_dir_saves_rejected_overlays(tmp_path):
             "--debug-dir",
             str(debug),
         ],
+        env=ENV,
         capture_output=True,
         text=True,
         timeout=300,
@@ -335,8 +339,8 @@ def test_debug_dir_saves_rejected_overlays(tmp_path):
 
 # If OpenCV still fails, the leave-one-out retry names the frame that breaks calibration.
 # Run in-process so calibrateCameraCharucoExtended can be made to fail for one chosen frame.
-def test_calibration_failure_reports_culprit_frame(tmp_path, monkeypatch, capsys):
-    import runpy
+def test_calibration_failure_reports_culprit_frame(tmp_path, monkeypatch, caplog):
+    from apriltag_reader import calibration
 
     images = tmp_path / "images"
     images.mkdir()
@@ -354,13 +358,14 @@ def test_calibration_failure_reports_culprit_frame(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(
         sys,
         "argv",
-        ["camera_calibration.py", "--images-dir", str(images), "--out", str(tmp_path / "c.yaml")],
+        ["apriltag-calibrate", "--images-dir", str(images), "--out", str(tmp_path / "c.yaml")],
     )
 
     with pytest.raises(SystemExit) as exc:
-        runpy.run_path(str(SCRIPT), run_name="__main__")
+        calibration.main()
 
-    err = capsys.readouterr().err
+    # main() sets up logging on stderr, which capsys does not see, so read the log records
+    err = caplog.text
     assert exc.value.code == 3
     assert "simulated initIntrinsicParams2D failure" in err
     assert "Calibration succeeds when any one of these is left out: synthetic_03.png" in err
