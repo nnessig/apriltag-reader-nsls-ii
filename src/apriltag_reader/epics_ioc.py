@@ -36,16 +36,46 @@ _client = contextvars.ContextVar("client", default=("unknown", "unknown"))
 
 
 def _client_str():
+    """Return the client behind the current write as ``user@host``.
+
+    Returns
+    -------
+    str
+        ``unknown@unknown`` when no write is being handled.
+    """
     user, host = _client.get()
     return f"{user}@{host}"
 
 
 def _escape_braces(prefix):
-    """Double ``{`` and ``}`` so Caproto's macro expansion leaves a literal prefix unchanged."""
+    """Double every ``{`` and ``}`` in a PV prefix.
+
+    Caproto treats ``{name}`` in a prefix as a macro to fill in, and an unknown name fails with a
+    KeyError. Site prefixes such as ``XF:07BM-ES{AprilTag:1}`` contain literal braces, so
+    `AprilTagIOC` doubles them (``{{`` and ``}}`` are Caproto's way to write a literal brace) and
+    the PV names come out exactly as given.
+
+    Parameters
+    ----------
+    prefix : str
+        A plain prefix. Do not pass one that is already doubled, or it is doubled again.
+
+    Returns
+    -------
+    str
+        The prefix with doubled braces.
+    """
     return prefix.replace("{", "{{").replace("}", "}}")
 
 
 def _version():
+    """Return the installed package version.
+
+    Returns
+    -------
+    str
+        The version, or ``"unknown"`` if the package is not installed.
+    """
     try:
         return importlib.metadata.version("vimba-apriltag-reader")
     except importlib.metadata.PackageNotFoundError:
@@ -53,7 +83,30 @@ def _version():
 
 
 def choose_tag_id(detected_ids, target_id):
-    """Return the selected ID and a status without relying on detection order."""
+    """Pick the one tag to report from the IDs seen in a frame.
+
+    Only one tag is ever selected, and never by detector order:
+
+    - no tags: ``(-1, "NO_TAG")``
+    - `target_id` is -1 and exactly one tag: that tag, ``"OK"``
+    - `target_id` is -1 and several tags: ``(-1, "MULTIPLE")``, none is chosen
+    - `target_id` is among them: `target_id`, ``"OK"``, even if other tags are visible
+    - `target_id` is not among them: ``(-1, "TARGET_NOT_FOUND")``
+
+    Parameters
+    ----------
+    detected_ids : list of int
+        The distinct tag IDs found, in any order.
+    target_id : int
+        -1 to accept a single visible tag, or the ID the client expects.
+
+    Returns
+    -------
+    selected_id : int
+        The chosen tag ID, or -1 when no tag is selected.
+    status : str
+        ``"OK"``, ``"NO_TAG"``, ``"MULTIPLE"`` or ``"TARGET_NOT_FOUND"``.
+    """
     if not detected_ids:
         return -1, "NO_TAG"
 
@@ -69,8 +122,45 @@ def choose_tag_id(detected_ids, target_id):
 
 
 class AprilTagIOC(PVGroup):
-    """Publish AprilTag detections from one freshly captured camera frame."""
+    """Publish AprilTag detections from one freshly captured camera frame.
 
+    One camera and one tag family per IOC. Each trigger looks at a single frame, which can show
+    any number of tags: ``IDS`` and ``COUNT`` report all of them, while ``ID`` and the pose PVs
+    describe at most one (see `choose_tag_id`). The same ID seen twice in a frame counts once, and
+    pose comes from the first detection with that ID.
+
+    Parameters
+    ----------
+    *args
+        Passed to `caproto.server.PVGroup`, normally the PV prefix. Braces in the prefix are
+        used as given.
+    camera_id : str
+        Vimba camera ID.
+    exposure_us : float, optional
+        Exposure time in microseconds.
+    gain : float, optional
+        Camera gain.
+    families : str, default "tag36h11"
+        The tag family. Exactly one is accepted.
+    frame_timeout : float, default 5.0
+        Seconds to wait for a frame after streaming starts.
+    keep_open : bool, default False
+        Keep the camera streaming between triggers instead of opening it for each one.
+    tag_size : float, optional
+        Side length of the tag in meters. Pose needs this and all four intrinsics.
+    fx, fy, cx, cy : float, optional
+        Camera focal lengths and optical center, in pixels.
+    **kwargs
+        Passed to `caproto.server.PVGroup`, for example ``prefix``.
+
+    Raises
+    ------
+    ValueError
+        If `families` does not name exactly one known family.
+    """
+
+    # ID is the one selected tag, or -1. IDS and COUNT cover every distinct ID in the frame: the
+    # IDs as sorted comma separated text, and how many there are
     tag_id = pvproperty(name="ID", value=-1, dtype=int, read_only=True)
     tag_ids = pvproperty(name="IDS", value="", dtype=str, max_length=200, read_only=True)
     tag_count = pvproperty(name="COUNT", value=0, dtype=int, read_only=True)
@@ -140,8 +230,9 @@ class AprilTagIOC(PVGroup):
             detect_tags=detect_tags,
             logger=logger,
         )
-        # Caproto expands {name} in the prefix as a macro, but site prefixes such as
-        # XF:07BM-ES{AprilTag:1} contain literal braces. Double them so the prefix is used as given.
+        # Caproto expands {name} in the prefix as a macro and fails on an unknown name, but site
+        # prefixes such as XF:07BM-ES{AprilTag:1} contain literal braces. Double them so the
+        # prefix is used as given (see _escape_braces).
         if args and isinstance(args[0], str):
             args = (_escape_braces(args[0]), *args[1:])
         elif isinstance(kwargs.get("prefix"), str):
@@ -155,7 +246,15 @@ class AprilTagIOC(PVGroup):
             self._audit_writes(data, name)
 
     def _audit_writes(self, data, name):
-        """Log each Channel Access write to ``data`` with the client's user and host."""
+        """Log each Channel Access write to a PV with the client's user and host.
+
+        Parameters
+        ----------
+        data : caproto.server.PvpropertyData
+            The PV to watch.
+        name : str
+            The name shown in the log.
+        """
         auth_write = data.auth_write
 
         async def logged_auth_write(hostname, username, value, *args, **kwargs):
@@ -173,15 +272,28 @@ class AprilTagIOC(PVGroup):
         data.auth_write = logged_auth_write
 
     async def _clear_detection(self):
+        """Reset the ID, count and pose PVs to their defaults (no tag selected)."""
         await self.tag_id.write(-1)
         await self.tag_ids.write("")
         await self.tag_count.write(0)
         await self._write_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0))
 
     async def _finish_trigger(self):
+        """Add one to ``SEQ``, which tells clients the trigger is complete."""
         await self.seq.write(int(self.seq.value) + 1)
 
     async def _write_pose(self, t, q, rpy_deg):
+        """Write the pose PVs.
+
+        Parameters
+        ----------
+        t : sequence of float
+            Position (x, y, z) in meters.
+        q : sequence of float
+            Orientation (qx, qy, qz, qw).
+        rpy_deg : sequence of float
+            Orientation (roll, pitch, yaw) in degrees.
+        """
         for pv, value in zip(
             (
                 self.pose_x,
@@ -228,6 +340,29 @@ class AprilTagIOC(PVGroup):
 
     @enable.putter
     async def enable(self, instance, value):
+        """Handle a write to ``ENABLE``.
+
+        A value of 1 sets ``STATUS`` to READY (with ``--keep-open``, STARTING while the camera opens
+        in the background). 0 clears the detection, sets ``STATUS`` to DISABLED and releases the
+        camera.
+
+        Parameters
+        ----------
+        instance : caproto.server.PvpropertyData
+            The PV being written.
+        value : int
+            0 or 1.
+
+        Returns
+        -------
+        int
+            The value to store.
+
+        Raises
+        ------
+        ValueError
+            If `value` is not 0 or 1.
+        """
         if value not in (0, 1):
             raise ValueError("ENABLE must be 0 or 1")
 
@@ -253,12 +388,49 @@ class AprilTagIOC(PVGroup):
 
     @target_id.putter
     async def target_id(self, instance, value):
+        """Handle a write to ``TARGET``.
+
+        Parameters
+        ----------
+        instance : caproto.server.PvpropertyData
+            The PV being written.
+        value : int
+            -1 (any single tag) or a tag ID of 0 or more.
+
+        Returns
+        -------
+        int
+            The value to store.
+
+        Raises
+        ------
+        ValueError
+            If `value` is below -1.
+        """
         if value < -1:
             raise ValueError("TARGET must be -1 or a non-negative AprilTag ID")
         return value
 
     @trigger.putter
     async def trigger(self, instance, value):
+        """Handle a write to ``TRIGGER``: capture one frame and publish the result.
+
+        Only a value of 1 does anything, and only while ``ENABLE`` is 1 and no capture is running;
+        otherwise the write is ignored. It sets ``STATUS`` and the ID and pose PVs, then adds one to
+        ``SEQ``.
+
+        Parameters
+        ----------
+        instance : caproto.server.PvpropertyData
+            The PV being written.
+        value : int
+            1 to capture.
+
+        Returns
+        -------
+        int
+            Always 0, so ``TRIGGER`` reads back 0 when the capture is done.
+        """
         if value != 1:
             return 0
 
@@ -309,6 +481,7 @@ class AprilTagIOC(PVGroup):
         finally:
             self._busy = False
 
+        # A tag ID seen more than once in the frame is reported once
         detected_ids = sorted({int(detection.tag_id) for detection in detections})
         await self.tag_ids.write(",".join(map(str, detected_ids)))
         await self.tag_count.write(len(detected_ids))
@@ -318,6 +491,7 @@ class AprilTagIOC(PVGroup):
         await self.status.write(status)
         has_pose = self.do_pose and selected_id != -1
         if has_pose:
+            # With the same ID seen twice, the first detection gives the pose
             det = next(d for d in detections if int(d.tag_id) == selected_id)
             await self._write_pose(
                 det.pose_t.reshape(-1),
@@ -343,6 +517,7 @@ class AprilTagIOC(PVGroup):
 
 
 def parse_args():
+    """Parse the ``apriltag-ioc`` command line and check ``--families``."""
     parser = argparse.ArgumentParser(description="Caproto IOC for a Vimba X AprilTag camera")
     parser.add_argument("--camera-id", required=True, help="Vimba camera ID")
     parser.add_argument("--prefix", default="APRILTAG:", help="EPICS PV prefix")
@@ -364,7 +539,10 @@ def parse_args():
         help="Seconds to wait for a camera frame after streaming starts",
     )
     parser.add_argument(
-        "--tag-size", type=float, default=None, help="Tag size in meters (for pose)"
+        "--tag-size",
+        type=float,
+        default=None,
+        help="Tag size in meters, e.g. 0.05 for a 50 mm tag (for pose)",
     )
     parser.add_argument(
         "--log-level",
@@ -389,10 +567,18 @@ def parse_args():
 
 def _stop_on_sigterm(signum, frame):
     # Behave like Ctrl-C so the camera is released when stopped by systemd or `docker stop`
+    """Treat SIGTERM like Ctrl-C, so the camera is released when stopped by systemd or ``docker stop``.
+
+    Parameters
+    ----------
+    signum, frame
+        Signal handler arguments, not used.
+    """
     raise KeyboardInterrupt
 
 
 def main():
+    """Entry point of ``apriltag-ioc``: set up logging and run the IOC until stopped."""
     args = parse_args()
     setup_logging(args.log_level, args.log_file)
     signal.signal(signal.SIGTERM, _stop_on_sigterm)
