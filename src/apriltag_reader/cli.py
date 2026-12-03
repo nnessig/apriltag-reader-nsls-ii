@@ -6,10 +6,9 @@ AprilTag detection tool for either:
 - A live Allied Vision (AVT) camera using the Vimba X SDK (``--cam-id``)
 
 It can detect AprilTags, apply optional preprocessing, estimate 6-DoF pose when
-camera intrinsics and tag size are given, save debug images, and publish IDs,
-poses, and TF frames to ROS 2.
+camera intrinsics and tag size are given, and save debug images.
 
-ROS 2 and Vimba X are optional and are only imported when requested.
+Vimba X is optional and is only imported when requested.
 """
 
 import argparse
@@ -17,7 +16,6 @@ import logging
 import os
 import queue
 import sys
-import time
 
 import cv2
 import numpy as np
@@ -32,7 +30,7 @@ from .rendering import draw_detections, draw_edges_overlay, write_debug_images
 logger = logging.getLogger(__name__)
 
 
-def run_camera(args, ros=None):
+def run_camera(args):
     """Detect tags in a video file or camera, until it ends or you press Ctrl+C.
 
     Prints one line per reported frame, and writes debug images only with ``save_debug``.
@@ -44,8 +42,6 @@ def run_camera(args, ros=None):
         the detector, preprocessing and pose options, and ``out``, ``single``, ``preview`` and
         ``save_debug``. ``print_every``, ``min_streak`` and ``only_on_change`` are read if present,
         but the runner has no flags for them, so their defaults apply.
-    ros : RosPublisher, optional
-        Publishes IDs and poses when given.
     """
     # Imported here so image mode never needs the camera backends
     from .cameras import open_source
@@ -56,7 +52,6 @@ def run_camera(args, ros=None):
         ) as q:
             logger.info("Press Ctrl+C to stop.")
             frame_idx = 0
-            last_ros_pub_time = 0.0
             last_ids = None
             streak = 0
             prev_printed_ids = None
@@ -118,24 +113,6 @@ def run_camera(args, ros=None):
 
                     # Extract integer tag IDs
                     ids = [int(d.tag_id) for d in detections]
-
-                    # Decide whether it is time to publish ROS output
-                    now_time = time.time()
-                    allow_ros = False
-
-                    if ros is not None:
-                        if args.ros_rate is None or args.ros_rate <= 0.0:
-                            allow_ros = True
-                        else:
-                            period = 1.0 / args.ros_rate
-                            if now_time - last_ros_pub_time >= period:
-                                allow_ros = True
-                                last_ros_pub_time = now_time
-
-                    if allow_ros:
-                        ros.publish_ids(ids)
-                        if do_pose:
-                            ros.publish_poses(detections, args)
 
                     # Track whether the same IDs are being seen repeatedly
                     if ids and ids == last_ids:
@@ -296,8 +273,8 @@ def run_image(image_path, args):
 
 
 def parse_args():
-    """Parse the ``apriltag-runner`` command line and check ``--families``."""
     # Set up command line arguments
+    """Parse the ``apriltag-runner`` command line and check ``--families``."""
     p = argparse.ArgumentParser(
         description="AprilTag detector for images, OpenCV video sources, or Vimba X cameras"
     )
@@ -382,27 +359,6 @@ def parse_args():
         help="Also write logs to this file (rotated at 10 MB, 5 old files kept)",
     )
 
-    # ROS output options
-    p.add_argument("--ros", action="store_true", help="Publish detected tags to ROS 2")
-    p.add_argument("--frame-id", type=str, default="camera", help="Frame ID for published poses")
-    p.add_argument(
-        "--ros-rate", type=float, default=20.0, help="Max ROS publish rate in Hz (<=0 for no limit)"
-    )
-
-    # Optional pose filtering settings
-    p.add_argument(
-        "--pose-window", type=int, default=1, help="Number of frames to average per tag pose"
-    )
-    p.add_argument(
-        "--pose-outlier-thresh", type=float, default=0.0, help="Outlier threshold in meters (0=off)"
-    )
-    p.add_argument(
-        "--pose-average",
-        type=str,
-        default="mean",
-        help="Pose averaging mode: mean, median, or last",
-    )
-
     args = p.parse_args()
     try:
         args.families = validate_family(args.families)
@@ -412,8 +368,8 @@ def parse_args():
 
 
 def main():
-    """Entry point of ``apriltag-runner``: run image mode or camera mode."""
     # Parse user arguments
+    """Entry point of ``apriltag-runner``: run image mode or camera mode."""
     args = parse_args()
     setup_logging(args.log_level, args.log_file)
 
@@ -422,23 +378,7 @@ def main():
         run_image(os.path.expanduser(args.image), args)
         return
 
-    # If ROS output is enabled, initialize a ROS 2 node and publishers
-    if args.ros:
-        try:
-            from .ros.publisher import RosPublisher
-        except ImportError as e:
-            logger.error("ROS 2 Python packages not available: %s", e)
-            sys.exit(1)
-
-        ros = RosPublisher()
-        try:
-            run_camera(args, ros=ros)
-        finally:
-            ros.shutdown()
-
-    # Otherwise just run the live camera pipeline without ROS
-    else:
-        run_camera(args)
+    run_camera(args)
 
 
 if __name__ == "__main__":

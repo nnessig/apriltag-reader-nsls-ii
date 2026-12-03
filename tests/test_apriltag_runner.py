@@ -462,14 +462,13 @@ def test_write_debug_images_creates_expected_files(tmp_path, tag_image):
 # ----------------------------
 
 
-# Ensures default options are correctly populated (image, families, tag_size, frame_id)
+# Ensures default options are correctly populated (image, families, tag_size)
 def test_parse_args_defaults(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["apriltag_runner.py", "--image", "tag.png"])
     args = cli.parse_args()
     assert args.image == "tag.png"
     assert args.families == "tag36h11"
     assert args.tag_size is None
-    assert args.frame_id == "camera"
 
 
 # Ensures CLI enforces one required input source
@@ -489,19 +488,18 @@ def test_parse_args_rejects_both_sources(monkeypatch):
 
 
 # ----------------------------
-# Packaging: optional ROS 2 / Vimba X
+# Packaging: optional Vimba X
 # ----------------------------
 
 
-# Shared modules must import without ROS 2 or vmbpy being pulled in
-def test_shared_modules_do_not_import_ros_or_vimba():
+# Shared modules must import without vmbpy being pulled in
+def test_shared_modules_do_not_import_vimba():
     root = Path(__file__).resolve().parent.parent
     code = (
         "import sys; "
         "import apriltag_reader.detector, apriltag_reader.preprocessing, "
         "apriltag_reader.pose, apriltag_reader.rendering, apriltag_reader.cli; "
-        "bad = [m for m in ('rclpy', 'tf2_ros', 'std_msgs', 'geometry_msgs', 'vmbpy') "
-        "if m in sys.modules]; "
+        "bad = [m for m in ('vmbpy',) if m in sys.modules]; "
         "sys.exit(1 if bad else 0)"
     )
     result = subprocess.run(
