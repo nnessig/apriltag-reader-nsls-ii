@@ -14,7 +14,6 @@ import asyncio
 import contextvars
 import importlib.metadata
 import logging
-import logging.handlers
 import math
 import queue
 import signal
@@ -25,13 +24,12 @@ from caproto.server import PVGroup, pvproperty, run
 
 from .cameras.vimba import open_stream
 from .detector import detect_tags
+from .families import validate_family
+from .logging_config import setup_logging
 from .pose import rotation_matrix_to_quaternion, rotation_matrix_to_rpy
 from .preprocessing import preprocess
 
 logger = logging.getLogger(__name__)
-
-LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
-LOG_DATE_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 
 # The client (user, host) behind the Channel Access write being handled. Caproto passes this
 # to the PV's auth_write but not to the putters, so auth_write is wrapped to record it here.
@@ -41,30 +39,6 @@ _client = contextvars.ContextVar("client", default=("unknown", "unknown"))
 def _client_str():
     user, host = _client.get()
     return f"{user}@{host}"
-
-
-def setup_logging(level="INFO", log_file=None):
-    """Send this package's and caproto's log records to stdout and optionally a rotating file."""
-    formatter = logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT)
-    handlers = [logging.StreamHandler()]
-    if log_file:
-        handlers.append(
-            logging.handlers.RotatingFileHandler(
-                log_file, maxBytes=10_000_000, backupCount=5, encoding="utf-8"
-            )
-        )
-    for name in ("apriltag_reader", "caproto"):
-        log = logging.getLogger(name)
-        # Replace handlers from an earlier call instead of logging every line twice
-        for old in [h for h in log.handlers if getattr(h, "_apriltag_ioc", False)]:
-            log.removeHandler(old)
-            old.close()
-        for handler in handlers:
-            handler.setFormatter(formatter)
-            handler._apriltag_ioc = True
-            log.addHandler(handler)
-        log.setLevel(level)
-    return handlers
 
 
 def _escape_braces(prefix):
@@ -77,30 +51,6 @@ def _version():
         return importlib.metadata.version("vimba-apriltag-reader")
     except importlib.metadata.PackageNotFoundError:
         return "unknown"
-
-
-# Families supported by pupil-apriltags. Several families in one detector only detect the
-# last one, which would silently report NO_TAG, so the IOC accepts exactly one.
-KNOWN_FAMILIES = (
-    "tag16h5",
-    "tag25h9",
-    "tag36h11",
-    "tagCircle21h7",
-    "tagCircle49h12",
-    "tagCustom48h12",
-    "tagStandard41h12",
-    "tagStandard52h13",
-)
-
-
-def validate_family(families):
-    """Return the single AprilTag family named by ``families`` or raise ValueError."""
-    names = families.replace(",", " ").split()
-    if len(names) != 1:
-        raise ValueError(f"the IOC supports exactly one tag family, got {families!r}")
-    if names[0] not in KNOWN_FAMILIES:
-        raise ValueError(f"unknown tag family {names[0]!r}; use one of {', '.join(KNOWN_FAMILIES)}")
-    return names[0]
 
 
 def choose_tag_id(detected_ids, target_id):
