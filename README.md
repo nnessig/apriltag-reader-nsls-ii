@@ -1,231 +1,255 @@
-# Vimba AprilTag Reader
+# apriltag-reader
 
-The `apriltag_reader` package (`src/apriltag_reader/`) is a flexible AprilTag detection tool that works with either:
+Find AprilTags in images, video or a live camera, and work out where each tag is in 3D.
 
-* **Still images**, or
-* **An Allied Vision (AVT) camera** using the **Vimba X** SDK.
+An AprilTag is a square black-and-white marker, a bit like a QR code, that a program can
+find in a picture and identify by its number. If you also know the tag's real size and the
+camera's calibration, you can compute the tag's position and orientation relative to the
+camera. That is called its pose. This package does the detection, the pose, and the camera
+calibration, built on OpenCV and `pupil-apriltags`. It works on a
+plain Python install. An EPICS IOC is included as an optional part.
 
-It supports optional preprocessing, pose estimation, debug image saving, ROS 2 publishing (including TF frames), and an EPICS IOC (`apriltag-ioc`) that serves the detections as PVs. Run it with `python3 apriltag_runner.py ...` (a thin wrapper) or, after `pip install -e .`, with the `apriltag-runner` command; both accept the same flags. ROS 2 and Vimba X are imported only when `--ros` or `--cam-id` is used, and Caproto only by `apriltag-ioc`. The tool was built for real experimental use, so most features are designed to make the workflow easy, repeatable, and debuggable.
+## Which part do I need?
 
----
+| I want to... | Use | Section |
+| --- | --- | --- |
+| Try it on a picture, video or camera from the command line | `apriltag-runner` | [Quick start](#quick-start), [Use](#use) |
+| Find the camera's calibration numbers for accurate pose | `apriltag-calibrate` | [Camera calibration](#camera-calibration) |
+| Call it from my own Python code | `AprilTagDetector` | [As a library](#as-a-library) |
+| Serve tags to a control system over EPICS | `apriltag-ioc` | [EPICS IOC Mode](#epics-ioc-mode) |
 
-## Features
+## Requirements
 
-* Detect AprilTags from:
+- Python 3.10 or newer. It is tested on Linux (Python 3.10 and 3.12); other systems are untried.
+- No camera is needed to try it. Pictures and video files work everywhere.
+- A live Allied Vision camera needs the Vimba X SDK (see below). EPICS is optional.
 
-  * Images (`--image path/to/file.png`)
-  * Live camera stream (`--cam-id DEV_XXXXXX`)
-* Optional real-time image preprocessing:
+## Install
 
-  * CLAHE
-  * Sharpening
-  * Upscaling
-  * Canny edge overlay
-* Optional 6-DoF pose estimation (requires tag size + camera intrinsics)
-* ROS 2 publishing:
+Get the code and install it into a virtual environment, so it does not touch your system Python:
 
-  * `/apriltag_ids` (Int32MultiArray)
-  * `/apriltag_poses` (PoseArray)
-  * TF frames: `camera -> tag_<id>`
-* Debug image saving:
-
-  * `<basename>_gray.png`
-  * `<basename>_overlay.png`
-  * `<basename>_edges_overlay.png`
-* Single-frame snapshot mode (for figures, calibration, etc.)
-* EPICS IOC (`apriltag-ioc`): trigger a capture from any Channel Access client and read the detected IDs, a safely selected ID, a status, and the pose as PVs. See [EPICS IOC Mode](#epics-ioc-mode).
-
----
-
-## Validation Status
-
-**Calibration:** validated on a representative run. 20 of 24 images
-were retained after filtering, with an RMS reprojection error of
-1.2886 pixels. Calibration success depends strongly on imaging
-conditions (full board visible, sharp focus, even lighting, enough
-pixels per feature, low-distortion lens). See
-[Camera Calibration](#camera-calibration-charuco).
-
-**Detection:** validated under controlled conditions. Over a 516-frame
-evaluation sequence, all visible tags were identified in 515 frames, a
-per-frame detection success rate of **99.81%**. This measures whether
-every visible tag was detected in a frame. It is not a pose accuracy.
-Test conditions were bright, even lighting, manually focused optics,
-tuned camera exposure and gain, rigidly mounted tags of appropriate
-size, and the `tag36h11` family with an Allied Vision Mako G-131C GigE
-camera. Detection was sensitive to lighting, focus, tag size in the
-image, viewing angle, and reflections, and performance was worse under
-uneven lighting. The single missed frame fits those known failure
-modes. Results from other setups may differ.
-
-**Pose output:** working in runtime testing with calibrated
-intrinsics. The system produced pose output across continuous camera
-streams. Optional temporal filtering is available (`--pose-window`,
-`--pose-outlier-thresh`).
-
-**Pose accuracy (6-DoF): not yet measured.** For each detected tag the
-tool estimates the full 6-DoF pose: position (X, Y, Z) and orientation
-(rotation), relative to the camera. Pose is only computed when
-`--tag-size` and the camera intrinsics (`--fx --fy --cx --cy`) are
-given. The translational and rotational error of these estimates has
-not been verified against ground-truth positions, so no precision
-figure is claimed. This testing is planned, for example at LIX once
-that stage of implementation is reached.
-
-**EPICS IOC:** exercised with the Vimba X SDK on one Allied Vision GigE camera, in the container and over Channel Access. This covered tag detection, target selection, a `--keep-open` run, clean shutdown, and pose output using placeholder (uncalibrated) intrinsics. It was also exercised against the SDK's simulated cameras and against a unit-test suite with a fake camera. Not tested: runs of many hours, a camera unplugged and replugged, EPICS clients other than Caproto's tools, and pose accuracy. See [EPICS IOC Mode](#epics-ioc-mode).
-
-**Not yet implemented:** transforms into a robot coordinate frame.
-Poses are relative to the camera only, and the tool is not used for
-closed-loop robot motion.
-
-Until pose accuracy is measured, treat reported poses as unverified.
-Also recalibrate if the camera, lens, or focus changes.
-
----
-
-## Installation
-
-### Python dependencies
-
-```
-pip install -r requirements.txt
+```bash
+git clone <repository-url> apriltag-reader
+cd apriltag-reader
+python3 -m venv .venv
+source .venv/bin/activate
+pip install .
 ```
 
-OpenCV is pinned to 4.9 through 4.13 in `requirements.txt`. See the note under
-[Camera Calibration](#camera-calibration-charuco) for why. Only
-`opencv-contrib-python` is installed. Do not also install `opencv-python`: both
-provide the `cv2` module and overwrite each other's files.
+Optional parts, all in this one package and unused unless you ask for them:
 
-ROS-provided Python packages (`rclpy`, `tf2_ros`, `std_msgs`, `geometry_msgs`)
-and their dependencies `PyYAML` and `setuptools` come from apt (`ros-jazzy-*`,
-`python3-yaml`, `python3-setuptools`), not from `requirements.txt`. The Docker
-image installs all of them. Outside Docker, install ROS 2 Jazzy (Ubuntu 24.04, Python 3.12) and source
-`/opt/ros/jazzy/setup.bash` before running `apriltag_runner.py` with `--ros`. Image mode does not need ROS 2.
-`Jinja2` and `typeguard` are not needed by this project. They are only
-requirements of `generate_parameter_library_py`, which is not installed here.
+- EPICS: `pip install ".[epics]"` adds `caproto` and the `apriltag-ioc` command (see below).
+- Live Allied Vision cameras need `vmbpy`, which ships as a wheel with the Vimba X
+SDK and is not on PyPI. Install that wheel into the same environment.
 
-### Verify the installation
+## Quick start
 
-Inside the container (or any environment with ROS 2 sourced):
+This needs no camera. First make a test tag image (tag number 0, from the `tag36h11` family,
+which is the default). Run this from the folder where you want the picture:
 
-```
-python3 check_container.py
-python3 -m pip check
+```bash
+python3 - <<'PY'
+import cv2
+d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+tag = cv2.aruco.generateImageMarker(d, 0, 300)
+cv2.imwrite("tag.png", cv2.copyMakeBorder(tag, 100, 100, 100, 100, cv2.BORDER_CONSTANT, value=255))
+PY
 ```
 
-`check_container.py` imports every required module and reports a conflict if
-more than one OpenCV pip package is installed. `vmbpy` is reported as optional.
+Then detect it:
 
-### Optional (camera mode)
-
-* Allied Vision **Vimba X SDK** installed
-* Python module: `vmbpy` (provided with Vimba X)
-
-### Optional (EPICS IOC mode)
-
-Install the package with the optional Caproto dependency. This also installs the `apriltag-ioc` command:
-
-```
-python3 -m pip install -e ".[epics]"
+```bash
+apriltag-runner --image tag.png
 ```
 
-The Docker image already includes Caproto. The IOC also needs the camera-mode requirements above. See [EPICS IOC Mode](#epics-ioc-mode).
+The tool reports on stderr how many tags it found:
 
-### Optional (ROS 2 mode)
-
-* ROS 2 (Jazzy) with Python bindings:
-
-  * `rclpy`
-  * `geometry_msgs`
-  * `tf2_ros`
-
----
-
-## Usage
-
-### Run on an Image
-
-Put your own image in `tag_images/` (the folder is empty in a fresh clone).
-Output files are named after the image, or after `--out` if you pass it.
-
-```
-python3 apriltag_runner.py \
-  --image tag_images/my_tag.png \
-  --save-debug \
-  --tag-size 0.025 \
-  --fx 1200 --fy 1200 --cx 640 --cy 512
+```text
+2026-12-03T11:38:26-0500 INFO apriltag_reader.cli: Image detections=1 (no debug images written)
 ```
 
-This will:
+To see which tag it found and where it is, give the tag's real size in meters and the camera's
+calibration numbers (made-up values here, so the position is only an example; see
+[Camera calibration](#camera-calibration) for real ones):
 
-* Detect tags in the image
-* Print detections to the terminal
-* Save:
-
-  * `my_tag_gray.png`
-  * `my_tag_overlay.png`
-  * `my_tag_edges_overlay.png`
-
----
-
-### Run on an AVT Camera
-
-Basic live detection with preview:
-
-```
-python3 apriltag_runner.py \
-  --cam-id DEV_000F315BCAB1 \
-  --preview
+```bash
+apriltag-runner --image tag.png --tag-size 0.05 --fx 900 --fy 900 --cx 250 --cy 250
 ```
 
-Grab a single frame and exit:
-
-```
-python3 apriltag_runner.py \
-  --cam-id DEV_000F315BCAB1 \
-  --single --save-debug --out frame_test
+```text
+    ID 0: t=[-0.000,0.000,0.150] m, rpy=[-0.0,-0.0,-180.0] deg
 ```
 
-This will save debug images with the base name `frame_test`.
+`ID 0` is the tag's number, `t` is its position (x, y, z in meters) and `rpy` is its rotation
+(roll, pitch, yaw in degrees), both relative to the camera. Add `--save-debug` to also write
+pictures showing what was detected.
 
-### Run an EPICS IOC for an AVT Camera
+## Words used in this document
 
-`apriltag-ioc` serves detections as EPICS PVs. See [EPICS IOC Mode](#epics-ioc-mode).
+- **Tag family:** the style of tag, which fixes how many tags exist and how they look.
+  `tag36h11` is the default and a good choice. A run takes one family.
+- **Pose:** a tag's position and rotation relative to the camera. It needs the tag's size and
+  the camera's intrinsics.
+- **Intrinsics (`fx`, `fy`, `cx`, `cy`):** four numbers, in pixels, that describe the camera's
+  lens: the focal lengths and the optical center. Calibration finds them.
+- **Calibration:** photographing a known pattern from several angles to find the intrinsics.
+- **Vimba X:** the software kit for Allied Vision cameras. Only needed for `--cam-id`.
+- **EPICS, IOC, PV, Channel Access:** EPICS is control-system software used at labs and
+  beamlines. An IOC is a program that serves values to it. Each value is a process variable
+  (PV), and Channel Access is the network protocol clients use to read and write PVs.
 
----
+## Use
 
-## ROS 2 Mode
+Still image:
 
-Enable ROS 2 output with `--ros`.
-
-Example:
-
+```bash
+apriltag-runner --image tag.png --families tag36h11 --save-debug
 ```
-python3 apriltag_runner.py \
-  --cam-id DEV_000F315BCAB1 \
-  --ros \
-  --tag-size 0.025 \
-  --fx 1200 --fy 1200 --cx 640 --cy 512 \
-  --ros-rate 20 \
-  --frame-id camera
+
+Video file or camera index (`0` is the first camera on the machine):
+
+```bash
+apriltag-runner --device clip.mp4 --preview
+apriltag-runner --device 0
 ```
 
-This will publish:
+Allied Vision camera (needs the Vimba X SDK, see [Install](#install)). `<camera-id>` looks like
+`DEV_...`. If you give a wrong one, the error lists the cameras it found:
 
-* `/apriltag_ids` – `Int32MultiArray` of detected tag IDs
-* `/apriltag_poses` – `PoseArray` of tag poses in the camera frame
-* TF frames – one per tag: `camera -> tag_<id>`
+```bash
+apriltag-runner --cam-id <camera-id> --exposure-us 20000
+```
 
----
+Pose needs the tag size and the camera intrinsics. The tag size is in meters, so a 50 mm tag is `0.05`,
+not `50`. It is the width of the black square, including its black border but not the white margin
+around it:
+
+```bash
+apriltag-runner --image tag.png --tag-size 0.05 --fx 900 --fy 900 --cx 640 --cy 360
+```
+
+Run `apriltag-runner --help` for every option. To get real values for `--fx --fy --cx --cy`, see
+[Camera calibration](#camera-calibration).
+
+## Camera calibration
+
+Pose is only as accurate as the camera numbers you give it. `apriltag-calibrate` finds them from
+photos of a Charuco board, a chessboard with a small marker in each white square.
+
+**1. Get the board.** The tool assumes this board unless you tell it otherwise:
+
+- 5 squares across and 3 down
+- squares 5 mm, markers 3.5 mm
+- the 4x4 ArUco dictionary with 50 markers (`DICT_4X4_50`)
+
+One way to make it is the free generator at <https://calib.io/pages/camera-calibration-pattern-generator>
+(Charuco, 5 by 3, 5 mm squares, 3.5 mm markers, 4x4_50). Print it at 100% scale, with no
+"fit to page", and mount it on something flat. Measure a printed square to check it is 5 mm.
+
+If your board is different, describe it with these options. They must match the printed board
+exactly:
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--squares-x` | Squares **across** (columns) | 5 |
+| `--squares-y` | Squares **down** (rows) | 3 |
+| `--square-length-mm` | Side of one square, in millimeters | 5 |
+| `--marker-length-mm` | Side of one marker, in millimeters | 3.5 |
+| `--dictionary` | ArUco dictionary, an OpenCV `DICT_` name | `DICT_4X4_50` |
+
+Across and down matter. Count them with the board held the way the markers read upright, and
+do not swap them: a 5 by 3 board entered as 3 by 5 finds no board at all, so every photo is
+skipped. The square and marker sizes only set the scale of the result, so measure them
+carefully but do not expect a wrong size to be skipped. For example, for a board with 7 across,
+5 down, 8 mm squares, 5.5 mm markers and the `DICT_5X5_100` dictionary:
+
+```bash
+apriltag-calibrate --images-dir calibration_images --squares-x 7 --squares-y 5 \
+  --square-length-mm 8 --marker-length-mm 5.5 --dictionary DICT_5X5_100
+```
+
+**2. Take 25 to 40 photos** of the board with the camera you want to calibrate:
+
+- the whole board in view, sharp and well lit
+- varied angles and distances, and the board in different parts of the frame
+- the same resolution for every photo and the same camera settings you will use later
+- PNG, JPG or JPEG files, all in one folder
+
+At least 10 usable photos are required. Photos where the board is blurry or partly out of
+frame are skipped and reported.
+
+**3. Run it:**
+
+```bash
+apriltag-calibrate --images-dir calibration_images --out calib.yaml
+```
+
+You can try it without a camera on the sample photos in `demo_resources/demo_calibration_images`.
+The end of the output looks like this:
+
+```text
+=== Calibration Result ===
+Kept frames: 20 / 24
+RMS reprojection error: 1.2886 pixels
+
+Use these in AprilTag runner:
+  --fx 288.796002 --fy 282.099509 --cx 672.308933 --cy 653.322221
+Image size used: 1280x1024 (WxH)
+```
+
+Copy the `--fx --fy --cx --cy` line into your `apriltag-runner` command. The numbers only fit
+photos of the size shown on the `Image size used` line. The RMS error is how well the result fits
+your photos, in pixels, and lower is better. Photos marked `<-- high` in the per-photo list
+are the ones that fit worst, and retaking them usually helps. The full result is saved to
+`calib.yaml`. Use `--debug-dir <folder>` to save pictures of the skipped photos, to see what
+went wrong.
+
+## Logging
+
+`apriltag-runner` and `apriltag-calibrate` write diagnostics (warnings, errors, progress) through
+Python's `logging` to stderr, in the same format as the IOC, so stdout holds only results such as
+detections, poses and the calibration. Both take `--log-level` (`DEBUG`, `INFO`, `WARNING` or
+`ERROR`, default `INFO`) and `--log-file` (also log to a rotating file):
+
+```bash
+apriltag-runner --image tag.png --log-level DEBUG --log-file runner.log
+```
+
+## As a library
+
+The package can also be used from your own Python code:
+
+```python
+import cv2
+from apriltag_reader import AprilTagDetector
+
+detector = AprilTagDetector(
+    families="tag36h11", tag_size=0.05, fx=900, fy=900, cx=640, cy=360, pose_window=5
+)
+frame = cv2.imread("tag.png", cv2.IMREAD_UNCHANGED)  # or a frame from a camera backend
+for tag in detector.detect(frame):
+    print(tag.tag_id, tag.center)
+    if tag.has_pose:
+        print(tag.translation, tag.quaternion, tag.rpy_deg)
+```
+
+`detect` takes gray or color, 8 or 16 bit frames and returns plain `Tag` objects. Each detector
+keeps its own pose history. The lower level functions (`detect_tags`, `preprocess`,
+`filter_pose`, the rotation helpers) and the camera backend
+`apriltag_reader.cameras.vimba.open_stream(cam_id, exposure_us, gain)` can be called directly. Their
+signatures are kept as they are, because the IOC and code that imports the package call them.
 
 ## EPICS IOC Mode
 
-`apriltag-ioc` runs a Channel Access IOC (built with [Caproto](https://caproto.github.io/caproto/)) that reads AprilTags from an Allied Vision camera on request and publishes the result as PVs. ROS 2 mode streams every frame. The IOC works on demand: a client writes `1` to `TRIGGER`, the IOC captures one fresh frame, and the result appears in the PVs.
+This section is for control-system users. EPICS is software used at labs and beamlines to
+monitor and control instruments. Skip it if you do not use EPICS.
+
+`apriltag-ioc` runs a Channel Access IOC (built with [Caproto](https://caproto.github.io/caproto/)) that reads AprilTags from an Allied Vision camera on request and publishes the result as PVs. The IOC currently supports Allied Vision (Vimba X) cameras only. Unlike the command line tool, which streams every frame, the IOC works on demand: a client writes `1` to `TRIGGER`, the IOC captures one fresh frame, and the result appears in the PVs.
 
 ### Quick start
 
 ```
-pip install -e ".[epics]"        # once; installs Caproto and the apriltag-ioc command
+pip install ".[epics]"             # once; installs Caproto and the apriltag-ioc command
 apriltag-ioc --camera-id <camera-id> --prefix APRILTAG:
 ```
 
@@ -257,7 +281,7 @@ All names start with the `--prefix` (default `APRILTAG:`). The prefix is used ex
 | `COUNT` | int | read-only | Number of unique detected IDs. |
 | `SEQ` | int | read-only | Counts finished triggers. See [How a trigger works](#how-a-trigger-works). |
 | `X`, `Y`, `Z` | double | read-only | Position of the selected tag in the camera frame, meters. |
-| `QX`, `QY`, `QZ`, `QW` | double | read-only | Orientation of the selected tag as a quaternion, as in the ROS 2 poses. |
+| `QX`, `QY`, `QZ`, `QW` | double | read-only | Orientation of the selected tag as a quaternion, in x, y, z, w order (scalar part last). |
 | `ROLL`, `PITCH`, `YAW` | double | read-only | The same orientation in degrees, as the runner prints it. |
 
 `IDS` is declared 200 characters long. In testing, Caproto returned a 239-character value (60 tags) in full, but other clients were not tried. For a long list, `COUNT` and the log are the reliable record.
@@ -324,7 +348,7 @@ The IOC never picks one of several visible tags by detector order.
 
 Pose is computed only when `--tag-size` (meters) and all four intrinsics `--fx --fy --cx --cy` (pixels) are given, as in the runner. Without them the pose PVs stay at 0 (`QW` at 1). The pose PVs are also reset to that default whenever no single tag is selected (`NO_TAG`, `MULTIPLE`, `TARGET_NOT_FOUND`, a camera error, a timeout, or `ENABLE` set to 0), so they never describe a different tag than `ID`.
 
-The detector's tag frame is flipped relative to the camera, so a tag facing the camera reads a roll near +/-180 degrees, which can jump between +180 and -180. Use the quaternion if that matters. The IOC does not apply the runner's pose filtering (`--pose-window`), because each trigger is a single frame. As for the runner, pose accuracy has not been measured against ground truth (see [Validation Status](#validation-status)).
+The detector's tag frame is flipped relative to the camera, so a tag facing the camera reads a roll near +/-180 degrees, which can jump between +180 and -180. Use the quaternion if that matters. The IOC does not smooth poses over several frames (the library's `pose_window` option), because each trigger is a single frame. As for the runner, pose accuracy has not been measured against ground truth (see [Limitations](#limitations)).
 
 ```
 apriltag-ioc --camera-id <camera-id> --tag-size 0.05 --fx 1200 --fy 1200 --cx 640 --cy 512
@@ -345,7 +369,7 @@ apriltag-ioc --camera-id <camera-id> --tag-size 0.05 --fx 1200 --fy 1200 --cx 64
 | `--log-level` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
 | `--log-file` | none | Also log to this file. |
 
-The IOC takes exactly one family and exits at startup for an unknown one or for several. The detector only uses the last of several families, and some combinations crash it. The IOC does not use the runner's preprocessing options (CLAHE, sharpening, upscaling), and it has no `--pose-window`.
+The IOC takes exactly one family and exits at startup for an unknown one or for several. With several families the detector library misses tags, can report a wrong ID, and some combinations crash it. The IOC does not use the runner's preprocessing options (CLAHE, sharpening, upscaling), and it does not smooth poses over time.
 
 ### Keep-open mode
 
@@ -357,13 +381,13 @@ The catch is that the IOC holds the camera, so other programs (including `aprilt
 
 ### Logging
 
-The IOC logs with Python's `logging` to stdout, which journald and `podman logs` capture, and optionally to a rotating file (10 MB, 5 old files kept):
+The IOC logs with Python's `logging` to stderr, which journald captures, and optionally to a rotating file (10 MB, 5 old files kept):
 
 ```
 apriltag-ioc --camera-id <camera-id> --log-level INFO --log-file /var/log/apriltag-ioc.log
 ```
 
-Each line has an ISO 8601 timestamp with its UTC offset, a level and the logger name. The container's clock is UTC. Caproto's own messages (clients connecting and disconnecting) go to the same place.
+Each line has an ISO 8601 timestamp with its UTC offset, a level and the logger name. Caproto's own messages (clients connecting and disconnecting) go to the same place.
 
 What gets logged:
 
@@ -372,32 +396,7 @@ What gets logged:
 * **Who changed what:** every write to `ENABLE`, `TRIGGER` and `TARGET` is logged with the client's user name and host, as the client reports them. Channel Access does not authenticate this, so it identifies who to ask, not who can be trusted. Rejected writes are logged at `WARNING` with the reason.
 * **Camera events:** opened, released after a timeout or error, and closed.
 
-Messages from the camera layer itself, such as `Camera ... not found. Available: [...]`, still go to stderr without a timestamp, just before the `ERROR` line for the trigger. The log files contain user and host names, so keep them on the machine and out of the repository.
-
-### Running in the container
-
-The image includes Caproto. The Vimba X SDK must be mounted (as `docker-compose.yml` already does), and its transport layers need `GENICAM_GENTL64_PATH`. Without it, `vmbpy` fails at startup with `VmbTransportLayerError`. `docker-compose.yml` does not set it yet, so pass it on the command line (or add it to the service's `environment`):
-
-```
-docker compose run --rm -e GENICAM_GENTL64_PATH=/opt/VimbaX/cti apriltag-reader \
-    apriltag-ioc --camera-id <camera-id> --prefix APRILTAG:
-```
-
-The compose service uses host networking, so the IOC is reachable on the host's network interfaces. A log file under `/workspace/output/` (for example `--log-file /workspace/output/apriltag-ioc.log`) lands in the bind-mounted, gitignored `output/` folder. The IOC handles `SIGTERM` like Ctrl-C, so `docker stop` or a service manager stops it cleanly and releases the camera.
-
-Standard EPICS environment variables apply (Caproto reads them), for example `EPICS_CAS_INTF_ADDR_LIST` to restrict which interfaces the IOC listens on, and `EPICS_CA_ADDR_LIST` on the client side. The camera and the IOC can run on a different machine from the client: the client only needs Channel Access to reach the IOC, so set `EPICS_CA_ADDR_LIST` (and `EPICS_CA_AUTO_ADDR_LIST=NO`) on the client to the IOC's address or broadcast address. This was tested with the IOC and client on two loopback addresses of one machine, not across a real network.
-
-### Differences from ROS 2 mode
-
-| | ROS 2 (`--ros`) | EPICS (`apriltag-ioc`) |
-| --- | --- | --- |
-| Acquisition | Streams continuously, rate limited by `--ros-rate` | One frame per `TRIGGER` |
-| Tags published | All detected tags | All IDs, plus one selected tag |
-| Pose | Every tag, plus TF frames | The selected tag only, as PVs. No TF |
-| Pose filtering | `--pose-window` and related options | None |
-| Preprocessing | `--clahe`, `--sharpen`, `--upscale` | Off |
-| Tag families | `--families`, any string the detector accepts (several at once do not work reliably) | Exactly one |
-| Entry point | `apriltag-runner --ros` | `apriltag-ioc` |
+Messages from the camera layer itself, such as `Camera ... not found. Available: [...]`, are logged at `ERROR` with a timestamp, just before the `ERROR` line for the trigger. The log files contain user and host names, so keep them on the machine and out of the repository.
 
 ### Security and limitations
 
@@ -419,274 +418,44 @@ Standard EPICS environment variables apply (Caproto reads them), for example `EP
 | Pose PVs stay at 0 | `--tag-size` or an intrinsic is missing, or no single tag was selected. |
 | No PVs are visible from another machine | Check `EPICS_CA_ADDR_LIST` on the client, `EPICS_CAS_INTF_ADDR_LIST` on the IOC, and any firewall between them. Channel Access uses port 5064 by default. |
 
----
 
 ---
 
-# Camera Calibration (Charuco)
+## Adding a camera backend
 
+A backend in `apriltag_reader/cameras/` provides `open_stream(...)`, a context manager that
+yields a `queue.Queue` of numpy frames (and `None` when the source ends). Wire it into
+`open_source` in `cameras/__init__.py`. `cameras/opencv.py` is the simplest example.
 
-⚠️ **Always measure your printed Charuco board before calibrating.**
-Incorrect print scaling (e.g., "fit to page") is one of the most common causes of calibration failure.
+## Tests
 
-
-Before using pose estimation with apriltag_runner.py, you should
-calibrate the camera to obtain accurate intrinsic parameters (fx, fy,
-cx, cy).
-
-A helper script camera_calibration.py is included for this purpose. It
-performs Charuco-based camera calibration using images of a Charuco
-board.
-
----
-
-Requirements
-
-```
-pip install -r requirements.txt
+```bash
+pip install ".[epics]" pytest
+pytest
 ```
 
-The opencv-contrib-python package is required for the cv2.aruco module.
-
-**OpenCV version matters.** Use OpenCV 4.9 through 4.13 (pinned in
-`requirements.txt`). On the same 24 demo images, 4.9 to 4.13 give an RMS
-reprojection error of about 1.29 px, while 4.14 gives about 5.46 px and
-different intrinsics. OpenCV 5.0 removed the Charuco calibration function this
-script uses, so it fails there. The example output below was produced with
-OpenCV 4.9 to 4.13. The cause of the 4.14 difference has not been identified.
-
----
-
-Calibration Board
-
-This script assumes the following Charuco board configuration:
-
-* Squares: 5 × 3
-* Square size: 5 mm
-* Marker size: 3.5 mm
-* Dictionary: DICT_4X4_50
-
-Make sure your printed board matches these parameters or modify the file accordingly.
-
----
-
-Preparing Calibration Images
-
-1. Place the calibration images in the `calibration_images/` folder.
-
-2. Supported formats:
-
-   *.png
-   *.jpg
-   *.jpeg
-
-3. Capture ~25–40 images of the Charuco board with:
-
-   * Different orientations
-   * Different positions in the frame
-   * The board covering different parts of the image
-   * Good lighting and sharp focus
-
-The script automatically scans the selected folder and loads all images.
-
----
-
-Running Calibration
-
-Example:
-
-```
-python3 camera_calibration.py --images-dir calibration_images --out output/camera_charuco_calib.yaml
-```
-
-Optional flags:
-
-```
---images-dir calibration_images      # folder containing calibration images
---out output/camera_charuco_calib.yaml   # output file name
---show                               # visualize detections during calibration
---min-markers 2                      # minimum detected ArUco markers per frame
-```
-
-Example with visualization:
-
-```
-python3 camera_calibration.py --images-dir calibration_images --show --out output/camera_charuco_calib.yaml
-```
-
----
-
-Example Output
-
-```
-=== Calibration Result ===
-Kept frames: 20 / 24
-RMS reprojection error: 1.2886 pixels
-
-K (camera matrix):
-[[290.13578038   0.         672.32394849]
- [  0.         283.41101199 653.22399757]
- [  0.           0.           1.        ]]
-
-D (dist coeffs):
-[ 0.0120927  -0.00889392 -0.0083376  -0.00296499  0.00127125]
-```
-
-The script will also print the parameters needed for apriltag_runner.py:
-
-```
-Use these in AprilTag runner:
-
---fx 290.135780
---fy 283.411012
---cx 672.323948
---cy 653.223998
-```
-
-Example usage with the AprilTag runner:
-
-```
-python3 apriltag_runner.py \
-  --cam-id DEV_000F315BCAB1 \
-  --tag-size 0.025 \
-  --fx 290.135780 \
-  --fy 283.411012 \
-  --cx 672.323948 \
-  --cy 653.223998
-```
-
----
-
-Output File
-
-The calibration script saves a YAML file containing:
-
-```
-output/camera_charuco_calib.yaml
-```
-
-This file includes:
-
-* Image width and height
-* Camera matrix
-* Distortion coefficients
-* RMS reprojection error
-
-This file can be archived for reproducibility or reused in other vision
-pipelines.
-
-
----
-
-## Common Calibration Failures & Fixes
-
-The following are common real-world issues encountered when running the `camera_calibration.py` pipeline, along with their causes and fixes.
-
-### Issue: "0 good frames kept"
-
-**Symptoms:**
-- ArUco markers are detected (visible with `--show`)
-- Calibration still fails with zero usable frames
-
-**Most likely cause:**
-- Checkerboard squares are too small to resolve clearly
-
-**Fix:**
-- Use a **larger Charuco board** (e.g., 20–30 mm squares instead of 5 mm)
-
----
-
-## Important Practical Tips
-
-### 1. Verify Printed Board Dimensions
-
-**Do NOT assume your printed board matches the intended size.**
-
-Printer scaling (e.g., “fit to page”) can distort dimensions.
-
-**Always:**
-- Use a ruler or calipers
-- Measure:
-  - Checker square size
-  - ArUco marker size
-
-If they do NOT match your expected values:
-- Update the parameters in the calibration script accordingly
-
----
-
-### 2. Avoid Distorting Lenses
-
-Camera lens distortion can significantly impact calibration quality.
-
-Lenses with strong distortion (e.g., wide-angle or ultra-wide) can:
-- Warp straight lines
-- Make corner detection less reliable
-- Increase calibration error
-
-**Recommendation:**
-- Use a standard (non-wide) lens
-- Avoid wide-angle or ultra-wide lenses when possible
-
----
-
-### 3. Keep the Board Flat
-
-Printed paper boards can warp slightly.
-
-Even small curvature:
-- Breaks corner detection
-- Reduces calibration accuracy
-
-**Recommendation:**
-- Mount the board on a **rigid flat surface**
-  - (cardboard, foam board, etc.)
-
----
-
-### 4. Image Quality Matters
-
-Ensure:
-- Good lighting
-- Sharp focus
-- Board fills a reasonable portion of the frame
-- 25–40 images with varied angles
-
----
-
-### 5. Debugging Tip
-
-Use:
-
-```
---show
-```
-
-This helps confirm:
-- Markers are detected
-- Whether corner detection is failing
-
----
-
-## Quick Troubleshooting Checklist
-
-If calibration fails:
-
-1. Increase board size (most common fix)
-2. Measure actual printed dimensions
-3. Switch off ultra-wide lens
-4. Ensure board is flat
-5. Verify image quality
-
----
+The OpenCV camera backend is tested without hardware by reading a synthetic video file. The IOC
+is tested with a fake camera and needs the `epics` extra, otherwise its tests are skipped.
+The Vimba backend needs a real camera and is not covered.
+
+## Limitations
+
+- Pose accuracy has not been measured against ground truth. Treat positions as estimates and
+  check them against a known distance before relying on them.
+- Only a single tag family per run is supported. `pupil-apriltags` multi-family
+  detection is unreliable in the version tested: tags are missed or given a wrong ID. The runner,
+  the IOC and `AprilTagDetector` reject more than one family. The lower level `detect_tags`
+  function does not check.
+- `--exposure-us` and `--gain` with `--device` depend on the camera driver.
+- `--device` accepts only a camera index or an existing file. Network URLs (`rtsp://`, `http://`)
+  and other kinds that OpenCV and FFmpeg would open, such as `tcp://` and `concat:`, are refused.
 
 ## AI Disclosure
 
-AI tools were used in developing this project. See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for details.
-
----
+AI tools were used in developing this project. See [AI_DISCLOSURE.md](AI_DISCLOSURE.md).
+Contributor guidance is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-This project is released under the BSD 3-Clause License. See [LICENSE](LICENSE). The
-U.S. Government license terms and disclaimer are in [LICENSE_README](LICENSE_README).
+BSD 3-Clause, see [LICENSE](LICENSE). The U.S. Government license terms and disclaimer are in
+[LICENSE_README](LICENSE_README).
