@@ -15,15 +15,14 @@ import contextvars
 import importlib.metadata
 import logging
 import math
-import queue
 import signal
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from caproto.server import PVGroup, pvproperty, run
 
 from .cameras.vimba import open_stream
 from .detector import detect_tags
+from .epics_ioc_camera import CameraCapture
 from .families import validate_family
 from .logging_config import setup_logging
 from .pose import rotation_matrix_to_quaternion, rotation_matrix_to_rpy
@@ -118,17 +117,29 @@ class AprilTagIOC(PVGroup):
         self.families = validate_family(families)
         self.frame_timeout = frame_timeout
         self.keep_open = keep_open
-        # All camera work runs on one worker thread, so a stream held open between triggers is
-        # opened, read and closed from the same thread
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera")
-        self._stream = None
-        self._frames = None
         self.tag_size = tag_size
         self.intrinsics = (fx, fy, cx, cy)
         # Pose needs the tag size and all four intrinsics, like the runner
         self.do_pose = tag_size is not None and None not in self.intrinsics
         self._busy = False
         self._warm_up_task = None
+        # Supply module globals at construction time. This keeps the established
+        # ``epics_ioc.open_stream`` substitution seam working for callers and tests.
+        self._camera = CameraCapture(
+            camera_id=camera_id,
+            exposure_us=exposure_us,
+            gain=gain,
+            families=self.families,
+            frame_timeout=frame_timeout,
+            keep_open=keep_open,
+            tag_size=tag_size,
+            intrinsics=self.intrinsics,
+            do_pose=self.do_pose,
+            open_stream=open_stream,
+            preprocess=preprocess,
+            detect_tags=detect_tags,
+            logger=logger,
+        )
         # Caproto expands {name} in the prefix as a macro, but site prefixes such as
         # XF:07BM-ES{AprilTag:1} contain literal braces. Double them so the prefix is used as given.
         if args and isinstance(args[0], str):
@@ -189,90 +200,21 @@ class AprilTagIOC(PVGroup):
         ):
             await pv.write(float(value))
 
-    def _next_frame(self, frames):
-        """Return the next frame from ``frames``, or None if none arrives in time."""
-        try:
-            return frames.get(timeout=self.frame_timeout)
-        except queue.Empty:
-            return None
-
-    def _open_held_stream(self):
-        if self._stream is None:
-            started = time.monotonic()
-            stream = open_stream(self.camera_id, exposure_us=self.exposure_us, gain=self.gain)
-            self._frames = stream.__enter__()
-            self._stream = stream
-            logger.info(
-                "camera %s opened and streaming, held between triggers (%.2f s)",
-                self.camera_id,
-                time.monotonic() - started,
-            )
-        return self._frames
-
-    def _close_held_stream(self):
-        """Release a stream held open between triggers. Safe to call when none is open."""
-        stream, self._stream, self._frames = self._stream, None, None
-        if stream is not None:
-            try:
-                stream.__exit__(None, None, None)
-                logger.info("camera %s closed", self.camera_id)
-            except Exception:
-                logger.warning("error while closing camera %s", self.camera_id, exc_info=True)
+    @property
+    def _stream(self):
+        """The held stream, retained for compatibility with existing IOC users."""
+        return self._camera.stream
 
     def close(self):
         """Release the camera and stop the camera worker thread."""
-        self._executor.submit(self._close_held_stream).result()
-        self._executor.shutdown()
-
-    def _capture_and_detect(self):
-        """Capture one frame and detect tags; return None if the camera times out."""
-        if self.keep_open:
-            # Any failure may mean the camera went away, so the next trigger opens it again
-            try:
-                frames = self._open_held_stream()
-                # The stream keeps running between triggers, so anything queued is stale
-                while not frames.empty():
-                    frames.get_nowait()
-                image = self._next_frame(frames)
-            except BaseException:
-                logger.warning("camera %s failed, releasing it", self.camera_id)
-                self._close_held_stream()
-                raise
-            if image is None:
-                logger.warning("camera %s gave no frame, releasing it", self.camera_id)
-                self._close_held_stream()
-                return None
-        else:
-            with open_stream(
-                self.camera_id,
-                exposure_us=self.exposure_us,
-                gain=self.gain,
-            ) as frames:
-                image = self._next_frame(frames)
-            if image is None:
-                return None
-
-        # Mono8 Vimba frames can be shaped (height, width, 1).
-        if image.ndim == 3 and image.shape[2] == 1:
-            image = image[:, :, 0]
-
-        gray = preprocess(image, use_clahe=False, use_sharpen=False)
-        fx, fy, cx, cy = self.intrinsics
-        return detect_tags(
-            gray,
-            families=self.families,
-            do_pose=self.do_pose,
-            tag_size=self.tag_size,
-            fx=fx,
-            fy=fy,
-            cx=cx,
-            cy=cy,
-        )
+        self._camera.close()
 
     async def _warm_up(self):
         """Open the held camera in the background, so the first trigger does not wait for it."""
         try:
-            await asyncio.get_running_loop().run_in_executor(self._executor, self._open_held_stream)
+            await asyncio.get_running_loop().run_in_executor(
+                self._camera.executor, self._camera.open_held_stream
+            )
             status = "READY"
         except (Exception, SystemExit):
             # The next trigger tries again and reports the failure itself
@@ -304,7 +246,7 @@ class AprilTagIOC(PVGroup):
             await self.status.write("DISABLED")
             # Let go of the camera so other programs can use it
             await asyncio.get_running_loop().run_in_executor(
-                self._executor, self._close_held_stream
+                self._camera.executor, self._camera.close_held_stream
             )
 
         return value
@@ -337,7 +279,7 @@ class AprilTagIOC(PVGroup):
             try:
                 # Camera capture and detection block, so keep them off the IOC's event loop
                 detections = await asyncio.get_running_loop().run_in_executor(
-                    self._executor, self._capture_and_detect
+                    self._camera.executor, self._camera.capture_and_detect
                 )
             except (Exception, SystemExit) as exc:
                 await self.status.write("ERROR")
