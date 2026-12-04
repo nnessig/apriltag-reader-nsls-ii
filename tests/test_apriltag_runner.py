@@ -464,7 +464,7 @@ def test_write_debug_images_creates_expected_files(tmp_path, tag_image):
 
 # Ensures default options are correctly populated (image, families, tag_size)
 def test_parse_args_defaults(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["apriltag_runner.py", "--image", "tag.png"])
+    monkeypatch.setattr(sys, "argv", ["apriltag-runner", "--image", "tag.png"])
     args = cli.parse_args()
     assert args.image == "tag.png"
     assert args.families == "tag36h11"
@@ -473,16 +473,14 @@ def test_parse_args_defaults(monkeypatch):
 
 # Ensures CLI enforces one required input source
 def test_parse_args_requires_a_source(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["apriltag_runner.py"])
+    monkeypatch.setattr(sys, "argv", ["apriltag-runner"])
     with pytest.raises(SystemExit):
         cli.parse_args()
 
 
 # Ensures mutual exclusion in CLI options
 def test_parse_args_rejects_both_sources(monkeypatch):
-    monkeypatch.setattr(
-        sys, "argv", ["apriltag_runner.py", "--image", "a.png", "--cam-id", "DEV_1"]
-    )
+    monkeypatch.setattr(sys, "argv", ["apriltag-runner", "--image", "a.png", "--cam-id", "DEV_1"])
     with pytest.raises(SystemExit):
         cli.parse_args()
 
@@ -513,16 +511,3 @@ def test_shared_modules_do_not_import_vimba():
         check=False,
     )
     assert result.returncode == 0, result.stderr
-
-
-# The top-level wrapper keeps `python3 apriltag_runner.py ...` working
-def test_wrapper_script_runs_cli():
-    root = Path(__file__).resolve().parent.parent
-    result = subprocess.run(
-        [sys.executable, str(root / "apriltag_runner.py"), "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert "--cam-id" in result.stdout

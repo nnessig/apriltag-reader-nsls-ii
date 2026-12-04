@@ -37,7 +37,7 @@ def test_calibration_on_demo_images(tmp_path):
     assert match, result.stdout
     assert int(match.group(1)) >= 10
 
-    # The printed intrinsics are what users paste into apriltag_runner.py.
+    # The printed intrinsics are what users paste into apriltag-runner.
     assert re.search(r"--fx \S+ --fy \S+ --cx \S+ --cy \S+", result.stdout)
 
     fs = cv2.FileStorage(str(out), cv2.FILE_STORAGE_READ)

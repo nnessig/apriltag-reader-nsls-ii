@@ -1,3 +1,0 @@
-numpy
-opencv-contrib-python>=4.9,<4.14
-pupil-apriltags
