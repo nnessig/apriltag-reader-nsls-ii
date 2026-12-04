@@ -14,14 +14,18 @@ providers:
 scope:
   human-authored: >
     Project direction, hardware setup, camera calibration procedure,
-    container configuration (Dockerfile, docker-compose.yml,
-    entrypoint.sh), and final review of all merged changes.
+    and final review of all merged changes.
   ai-assisted: >
-    Source code (src/apriltag_reader/, apriltag_runner.py, camera_calibration.py,
-    check_container.py) and documentation (README.md,
-    CONTRIBUTING.md, this file) — all with human review and
-    validation.
-last-updated: 2026-11-18
+    Source code (src/apriltag_reader/): the detection, pose and
+    calibration logic is mostly human-written, with AI guidance on how
+    the processing works and on navigating the data pipeline and
+    libraries. It was later refactored with more AI drafting into an
+    installable package (CLI, library API, IOC interface), including
+    splitting it into modules, adding docstrings and comments, and
+    formatting. Tests, CI and documentation (README.md,
+    CONTRIBUTING.md, AGENTS.md, this file) are AI-drafted. All of it is
+    human-reviewed and validated.
+last-updated: 2026-12-04
 ---
 
 # AI Disclosure
@@ -56,15 +60,17 @@ about what the tool should do, how it is used with the camera and
 calibration board, and whether a change is correct are made by the
 maintainers. Results are checked against real images and hardware.
 
-**Source code** (`src/apriltag_reader/`, `apriltag_runner.py`, `camera_calibration.py`,
-`check_container.py`) is ai-assisted: initial drafts, refactors, and
-debugging suggestions may originate from an AI tool and are then
-reviewed, run, and validated by a human contributor before merging.
+**Source code** (`src/apriltag_reader/`) is ai-assisted. The detection,
+pose and calibration logic is mostly human-written, with AI guidance on
+how the processing works and on navigating the data pipeline and
+libraries. It was later refactored with more AI drafting into an
+installable package (CLI, library API, IOC interface), including
+splitting it into modules, adding docstrings and comments, and
+formatting. A human contributor reviews, runs, and validates the code
+before merging.
 
-**Container configuration** (`Dockerfile`, `docker-compose.yml`,
-`entrypoint.sh`) is human-authored.
-
-**Documentation** (`README.md`, `CONTRIBUTING.md`, and this file) is
+**Tests, CI and documentation** (`tests/`, `.github/workflows/`,
+`README.md`, `CONTRIBUTING.md`, `AGENTS.md`, and this file) are
 ai-assisted: AI tools help with drafting and proofreading, and a human
 contributor edits and validates the text before merging.
 
@@ -89,7 +95,7 @@ above describe the models used across the project as a whole.
 
 AI tools are used to:
 
-- Draft, refactor, and debug the detection and calibration scripts.
+- Draft, refactor, document, and debug the detection and calibration code.
 - Draft, proofread, and improve documentation for clarity and
   accuracy.
 - Generate commit messages and review suggestions.
